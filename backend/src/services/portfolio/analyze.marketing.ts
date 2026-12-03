@@ -13,6 +13,7 @@
 // inside an untrusted wrapper; the trusted "Measured facts" lines carry only numbers and fixed phrases written here.
 //
 // The designer review's analyze.ts is untouched; the few helpers shared in spirit are copied.
+import { resolveModel, temperatureParams } from '../../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { Candidate, Role } from '../../types/index.js';
 import { BUDGET } from './acquire/budget.js';
@@ -29,7 +30,6 @@ import {
 import { hasReadableText, wellFormed } from './text.js';
 import type { CriterionResult, PortfolioAnalysisResult, PortfolioReviewed, PortfolioSignals } from './types.js';
 
-const DEFAULT_MODEL = 'claude-sonnet-4-5';
 const MAX_OUTPUT_TOKENS = 6000;
 /** Stored on a result that was reached without a model call: callers must treat such a result as NOT scored. */
 const NO_MODEL = 'none';
@@ -1278,7 +1278,7 @@ function buildResult(a: MarketingAnalyzeInput, asm: Assembled, parsed: RawMarket
 // ─── The call ────────────────────────────────────────────────────────────────
 
 export async function analyzeMarketing(a: MarketingAnalyzeInput): Promise<PortfolioAnalysisResult> {
-  const model = process.env.PORTFOLIO_ANALYSIS_MODEL || DEFAULT_MODEL;
+  const model = resolveModel('PORTFOLIO_ANALYSIS_MODEL');
   const input: MarketingContentInput = a;
   const notes: string[] = [];
   const opts = { dropDocuments: false, dropImages: false, excluded: new Set<string>() };
@@ -1301,7 +1301,7 @@ export async function analyzeMarketing(a: MarketingAnalyzeInput): Promise<Portfo
     return client.messages.create({
       model,
       max_tokens: MAX_OUTPUT_TOKENS,
-      temperature: 0,
+      ...temperatureParams(model, 0),
       system: MARKETING_SYSTEM,
       messages: [{ role: 'user', content: content as unknown as Anthropic.MessageParam['content'] }],
     });

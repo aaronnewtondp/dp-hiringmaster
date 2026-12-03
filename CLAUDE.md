@@ -75,7 +75,7 @@ various hiring managers per role.
 | Local DB | PostgreSQL 16 via Docker |
 | Production DB | Supabase (Postgres) |
 | Deployment | Vercel (frontend + backend as **separate** projects), GitHub |
-| AI | Anthropic API, model `claude-sonnet-4-5` — used for ResumeIQ scoring |
+| AI | Anthropic API, default model `claude-sonnet-4-6` (one config module, switchable by env; see "Anthropic model" below) — ResumeIQ scoring, JD generation, portfolio reviews, sourcing advice |
 | Auth | Google OAuth (restricted to `@digitalpaani.com`) → HMS JWT |
 | File storage | Google Drive (resumes, JDs) via service account |
 | Form intake | Google Forms → Sheets → Apps Script webhook → HMS API |
@@ -1325,7 +1325,7 @@ read only — blank and text-only answers settle on the spot, without the queue)
 (`HMS_API_URL=<backend url> ROLE_INGEST_SECRET=... npx tsx src/scripts/backfillPortfolioReviews.ts
 --role R007 [--statuses Active] [--dry-run]`), which does that loop and only *queues* (the
 reviews then run on the worker, ~1-2 min each; no throttle flag — Ctrl-C and re-run to pause/resume;
-`maxConcurrency` in `vercel.json` is the only pace control). Env: `PORTFOLIO_ANALYSIS_MODEL` (default `claude-sonnet-4-5`; read by BOTH reviews),
+`maxConcurrency` in `vercel.json` is the only pace control). Env: `PORTFOLIO_ANALYSIS_MODEL` (default: the central model, `claude-sonnet-4-6`, see "Anthropic model"; read by BOTH reviews),
 `PORTFOLIO_ANTHROPIC_API_KEY` (marketing analyzer only — falls back to `ANTHROPIC_API_KEY`; a dedicated, spend-capped
 key keeps a backfill from starving live resume scoring of rate limit), `YOUTUBE_API_KEY` (optional: adds a YouTube video's
 description, duration and views),
@@ -1605,7 +1605,7 @@ the optional `YOUTUBE_API_KEY` also description, duration and views) and Instagr
 watched", and the evidence rules below cap any verdict resting on it (the metadata-only score cap of 5 in `applyMarketingCaps` is therefore only a backstop: the run layer never lets a
 metadata-only review reach the model). LinkedIn is never fetched by any function. Every video says "video not watched" in the card.
 
-**The model call (`analyze.marketing.ts`).** One call: model `PORTFOLIO_ANALYSIS_MODEL` (default `claude-sonnet-4-5`), key `PORTFOLIO_ANTHROPIC_API_KEY` else `ANTHROPIC_API_KEY`, `max_tokens` 6000,
+**The model call (`analyze.marketing.ts`).** One call: model `PORTFOLIO_ANALYSIS_MODEL` (default the central model, `claude-sonnet-4-6`), key `PORTFOLIO_ANTHROPIC_API_KEY` else `ANTHROPIC_API_KEY`, `max_tokens` 6000,
 `temperature` 0, `maxRetries: 0` (the QUEUE retries), timeout = what is left of the 270 s job budget (20–120 s), usage stored in `analysis.usage {inputTokens, outputTokens}`.
 *Before the call* every acquired item is screened (`screenItems`): it is shown only if it was read (`ok`/`partial`), nothing in it scans as text aimed at an AI reviewer (the raw text AND the exact masked
 string that will be sent; the web address as written and as words) and it has words or pictures. Anything else is kept out WHOLE and reaches the model only as a one-line, fixed-sentence "NOT reviewed"
@@ -2226,6 +2226,28 @@ The **User Access Guide** is `DigitalPaani_HMS_User_Access_Guide.docx` (repo roo
 `frontend/public/DigitalPaani_HMS_User_Access_Guide.pdf` (what the Help page links to). Version 5.5 (November 2026: brought up to the code of 5 November — the deactivation rule (a deactivated person is signed out on their next request, within about 15 seconds), the left-hand menu and the phone/tablet layout, the Live – Sourcing role rule for Add candidate / Link to role / Reactivate, the over-budget reason, feedback scales and assignment weights, Archived Pipeline's Last Updated column and 50-at-a-time loading, Agencies' Requirement Type, "Not tagged" sourcing sources, Dashboard refresh and Fit score wording, a page on the candidate page, the pending-items and AI-boundary notes, and five new FAQ entries; 5.4 was: the "not scored" lists in 4.4, the glossary and the FAQ also name the outcome "the material could not be assessed (unreadable, or in a language the review cannot judge)", which the review has settled as not scored since fix round 3; 5.3 was the same October brought up to the 22 October Head of Marketing work-sample review — the Portfolio dimension for both roles in 4.4, plus an FAQ entry; the coverage-line wording there and in the glossary was corrected after the fix round to match the card — links read under "Work reviewed", every other link once under "Not reviewed"; 5.2 was the 22 October move of the Sourcing plans to their own sidebar page, 5.1 the 21 October sourcing workspace release) was edited with
 python-docx by paragraph text and converted with LibreOffice (`soffice --headless --convert-to pdf`); regenerate the PDF from the docx
 every time the docx changes, never edit the PDF alone.
+
+### Anthropic model (central config; 2026-11-30 retirement incident)
+**Every model id comes from `backend/src/config/anthropicModel.ts`** (`DEFAULT_ANTHROPIC_MODEL` = `claude-sonnet-4-6`, `resolveModel(featureEnvVar?)`, `temperatureParams(model, value)`);
+`config/anthropicModel.guard.test.ts` fails the build if any non-test file under `backend/src` or `backend/api` contains a raw `claude-<family>-<digit>` literal (it has a positive control).
+Resolution: the feature variable (`PORTFOLIO_ANALYSIS_MODEL`: both portfolio analyzers; `SOURCING_ADVICE_MODEL`: the sourcing advisor) -> `ANTHROPIC_MODEL` (every call site: ResumeIQ, JD generation, comp benchmark, and the two above)
+-> the default. A blank or whitespace-only value counts as unset (Vercel can hold an empty variable). `analyze.ts` and `sourcingAdvisor.ts` read it at module load, everything else per call; a change needs a redeploy anyway.
+**`temperature` is sent only to models known to accept it** (`claude-sonnet-4-*`, `claude-haiku-4-*`): `claude-sonnet-5-5` and later answer 400 "`temperature` is deprecated for this model" to ANY request carrying it, so the two call sites that used it
+(`analyze.marketing.ts` 0, `sourcingAdvisor.ts` 0.3) spread `temperatureParams(...)` and send nothing for an unknown model. With the default model the request bodies are unchanged.
+**To switch models** (for example to `claude-sonnet-5-5`): set `ANTHROPIC_MODEL=claude-sonnet-5-5` on the backend Vercel project and redeploy (the worker project too: it runs the portfolio analyzers). No code change; scoring scale and prompts were not re-validated on 5-5,
+so spot-check a few scores first. Verified live on 2026-12-03 with the pinned SDK 0.24.3 (do not upgrade it for this): 4-6 takes plain, `temperature` and base64 PDF `document` calls; 5-5 takes plain and PDF but not `temperature`.
+**The incident:** Anthropic retired `claude-sonnet-4-5` on 2026-11-30 and every call began to answer 404 `not_found_error`. Nothing was ResumeIQ-scored from about 2026-11-28 17:00 UTC (199 applications unscored in production, 166 of them R007)
+and nothing showed it: `runResumeIQScoring()` catches the error and only `console.error`s `[ResumeIQ] Scoring failed` (the application stays `score_avg IS NULL`, the portfolio review needs a score first). **After any Anthropic model or deprecation announcement, check the unscored count**:
+`SELECT count(*) FROM applications WHERE score_avg IS NULL AND status='Active'` (read-only).
+**Backfill:** `POST /api/applications/scoring-backfill` (`routes/scoringBackfill.ts`, mounted ahead of `applicationsRouter`; `x-ingest-secret` = `ROLE_INGEST_SECRET`, 401 otherwise or when the secret is unset). Body, all optional:
+`{statuses (default ['Active']), role_id, since (ISO date; applications created on/after), limit (1-3, default 3), offset, dry_run}`; a bad value is a 400, never a dropped filter. Eligible = `score_avg IS NULL`, newest first (`application_date DESC, id`).
+A page scores its rows concurrently with `runResumeIQScoring` and awaits them (never fire-and-forget; a 50 s wall-clock guard answers with what it has, the rest is reported as not scored); the response is
+`{eligible_total, processed, scored, failed, results:[{id, scored, error?}], next_offset, model, dry_run}` (ids and counts only, no candidate data); `next_offset` steps over rows that stayed unscored so a loop never refetches the same failing rows, and is null when the page was not full.
+Script: `HMS_API_URL=<backend url> ROLE_INGEST_SECRET=... npx tsx backend/src/scripts/backfillResumeScoring.ts [--since 2026-11-28] [--role R007] [--statuses Active] [--limit 3] [--dry-run]`:
+**run `--dry-run` first**, deploy the fixed backend BEFORE running it (it scores with whatever model the deployed backend resolves), it stops with exit 1 when a whole page fails (the retired-model signature) and exits 2 when some rows could not be scored (just run it again).
+Scored applications are skipped, so it is safe to repeat. R007/R019 rows then queue their portfolio review at scoring time, as for any new application, so a big R007 backfill also starts the worker's reviews (`maxConcurrency` 5).
+**An unusable model reply is never saved as a score (fix after review, 2026-12-03).** `scoreCandidate` used to turn a reply that was not pure JSON into an all-zero result that `runResumeIQScoring` stored as `score_avg=0` and the backfill counted as scored (and never selected again, its filter being `score_avg IS NULL`). Now `parseScoringReply` reads fenced JSON and prose around ONE `{…}`, and anything else (prose, cut-off JSON, a missing dimension or `avgScore`, no text block) THROWS: `runResumeIQScoring` returns `{scored:false}`, nothing is written, the row stays `score_avg IS NULL`, and the backfill reports it as not scored (a whole failing page stops the script). The scoring call also carries a 30 s timeout and one retry (the SDK default is 10 min and 2 retries), so a page rarely reaches the 50 s guard. **If a page does hit the guard, the unfinished scorings keep running un-awaited on the server** and can be frozen between the score UPDATE, the activity row and the portfolio hand-off: the script prints a warning and the follow-up (re-run it; for R007/R019 run `backfillPortfolioReviews.ts`, which queues scored applications whose portfolio review never started). **Operator routine:** `--dry-run`, then `--limit 1 --role X` and inspect that one row, then the full run, then `SELECT count(*) FROM applications WHERE score_avg = 0 AND score_computed_at >= '<start>'` (the script prints it; expected 0).
+A row scored late keeps `application_date` and `score_computed_at` = the time it was scored (the Sourcing module's "qualified" count reads `score_computed_at`, so a backfill moves those weeks' numbers).
 
 ### Environment variables / secrets
 - `GOOGLE_APPLICATION_CREDENTIALS` (local, file path) or

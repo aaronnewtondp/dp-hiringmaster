@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_MODEL } from '../config/anthropicModel.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Role, Candidate } from '../types/index.js';
 
@@ -29,6 +30,7 @@ const sent = () => createMock.mock.calls[0][0];
 const promptOf = () => sent().messages[0].content as string;
 
 beforeEach(() => {
+  delete process.env.ANTHROPIC_MODEL;   // a developer who exported it must not break the "default model" assertions
   createMock.mockReset();
   createMock.mockResolvedValue(reply(goodResult()));
 });
@@ -57,38 +59,44 @@ describe('scoreCandidate: reading the model reply', () => {
     expect((await scoreCandidate(candidate, role, 'r')).avgScore).toBe(6);
   });
 
-  describe('a reply that is not valid JSON falls back to the all-zero "scoring failed" result (and does not throw)', () => {
-    const FALLBACK_FLAG = 'AI scoring returned invalid output — retry needed';
+  describe('a reply that is not a usable scoring result THROWS (it is never turned into an all-zero score that would be saved as scored)', () => {
     it.each([
       ['plain prose', 'I could not score this candidate.'],
-      ['prose before the JSON', 'Here is the JSON:\n' + JSON.stringify(goodResult())],
       ['JSON cut off mid-object (the truncation the 2048 token limit guards against)', JSON.stringify(goodResult()).slice(0, 120)],
       ['an empty string', ''],
       ['a trailing comma', '{"technical":{"score":1,"note":"x"},}'],
       ['single quotes', "{'technical':{'score':1}}"],
+      ['valid JSON that is not a scoring result', '{"answer":"I cannot help"}'],
+      ['valid JSON with a dimension missing', JSON.stringify({ ...goodResult(), leadership: undefined })],
+      ['valid JSON with no avgScore', JSON.stringify({ ...goodResult(), avgScore: undefined })],
+      ['valid JSON with a non-numeric avgScore', JSON.stringify({ ...goodResult(), avgScore: 'high' })],
     ])('%s', async (_n, text) => {
       createMock.mockResolvedValue(reply(text));
-      const out = await scoreCandidate(candidate, role, 'resume text');
-      for (const d of DIMS) expect(out[d]).toEqual({ score: 0, note: 'Scoring failed' });
-      expect(out.avgScore).toBe(0);
-      expect(out.strengths).toEqual(['Unable to score', 'Unable to score', 'Unable to score']);
-      expect(out.redFlags).toEqual([FALLBACK_FLAG]);
-      expect(out.summary).toBe('Automated scoring failed; manual review required.');
-      expect(out.recommendation).toBe('Maybe');
-      expect(out.resumeRead).toBe(true);
+      await expect(scoreCandidate(candidate, role, 'resume text')).rejects.toThrow(/not a usable scoring result/);
     });
 
-    it('the fallback still reports whether a resume was read', async () => {
-      createMock.mockResolvedValue(reply('not json'));
-      expect((await scoreCandidate(candidate, role, null)).resumeRead).toBe(false);
+    it('a reply with no text block throws too (it used to come back as just { resumeRead })', async () => {
+      createMock.mockResolvedValue({ content: [] });
+      await expect(scoreCandidate(candidate, role, 'resume text')).rejects.toThrow(/not a usable scoring result/);
     });
   });
 
-  it('CURRENT BEHAVIOUR: a reply with no text block is NOT the fallback: it parses as "{}" and returns only resumeRead (the caller then fails on result.technical)', async () => {
-    createMock.mockResolvedValue({ content: [] });
-    const out = await scoreCandidate(candidate, role, 'resume text');
-    expect(out).toEqual({ resumeRead: true });
-    expect((out as unknown as Record<string, unknown>).technical).toBeUndefined();
+  describe('prose around ONE JSON object (a different model may add a sentence) is read, not failed', () => {
+    it.each([
+      ['a sentence before', (j: string) => 'Here is the JSON:\n' + j],
+      ['a sentence after', (j: string) => j + '\n\nLet me know if you need more.'],
+      ['both, with a fence', (j: string) => 'Sure.\n```json\n' + j + '\n```\nDone.'],
+    ])('%s', async (_n, wrap) => {
+      createMock.mockResolvedValue(reply(wrap(JSON.stringify(goodResult(6)))));
+      const out = await scoreCandidate(candidate, role, 'r');
+      expect(out.avgScore).toBe(6);
+      expect(out.technical).toEqual({ score: 6, note: 'technical note' });
+    });
+  });
+
+  it('the model call is bounded: a request timeout and one retry are passed to the SDK', async () => {
+    await scoreCandidate(candidate, role, 'r');
+    expect(createMock.mock.calls[0][1]).toEqual({ timeout: 30_000, maxRetries: 1 });
   });
 
   it('CURRENT BEHAVIOUR: the reply is trusted as-is: no clamp to 0-10, avgScore is not recomputed, a string score is passed through', async () => {
@@ -126,10 +134,10 @@ describe('scoreCandidate: resumeRead', () => {
 });
 
 describe('scoreCandidate: the request', () => {
-  it('uses claude-sonnet-4-5, max_tokens 2048 and exactly one user message', async () => {
+  it('uses the default model, max_tokens 2048 and exactly one user message', async () => {
     await scoreCandidate(candidate, role, 'r');
     expect(createMock).toHaveBeenCalledTimes(1);
-    expect(sent().model).toBe('claude-sonnet-4-5');
+    expect(sent().model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(sent().max_tokens).toBe(2048);
     expect(sent().messages).toHaveLength(1);
     expect(sent().messages[0].role).toBe('user');

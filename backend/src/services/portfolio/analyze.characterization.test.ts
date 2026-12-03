@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_MODEL } from '../../config/anthropicModel.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import type { CapturedPortfolio } from './capture.js';
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => {
   // analyze.ts reads PORTFOLIO_ANALYSIS_MODEL ONCE, when the module is first imported.
   // Make sure an ambient value cannot change what the default-model tests see.
   delete process.env.PORTFOLIO_ANALYSIS_MODEL;
+  delete process.env.ANTHROPIC_MODEL;
   return { create: vi.fn(), ctor: vi.fn() };
 });
 
@@ -137,7 +139,7 @@ describe('request sent to messages.create', () => {
     expect(h.create).toHaveBeenCalledTimes(1);
     const req = lastRequest();
     expect(Object.keys(req).sort()).toEqual(['max_tokens', 'messages', 'model', 'system']);
-    expect(req.model).toBe('claude-sonnet-4-5');
+    expect(req.model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(req.max_tokens).toBe(4096);
     expect(typeof req.system).toBe('string');
     expect(req.messages).toHaveLength(1);
@@ -171,8 +173,8 @@ describe('request sent to messages.create', () => {
 
   it('uses the default model when PORTFOLIO_ANALYSIS_MODEL is unset, and reports it on the result', async () => {
     const res = await run();
-    expect(lastRequest().model).toBe('claude-sonnet-4-5');
-    expect(res.model).toBe('claude-sonnet-4-5');
+    expect(lastRequest().model).toBe(DEFAULT_ANTHROPIC_MODEL);
+    expect(res.model).toBe(DEFAULT_ANTHROPIC_MODEL);
   });
 
   it('PORTFOLIO_ANALYSIS_MODEL overrides the model, both in the request and on the result — read once at module load', async () => {
@@ -202,8 +204,8 @@ describe('request sent to messages.create', () => {
       const fresh = await import('./analyze.js');
       h.create.mockResolvedValueOnce({ content: [{ type: 'text', text: JSON.stringify(modelJson()) }] });
       const res = await fresh.analyzePortfolios(candidate, role, [mk()]);
-      expect(lastRequest().model).toBe('claude-sonnet-4-5');
-      expect(res.model).toBe('claude-sonnet-4-5');
+      expect(lastRequest().model).toBe(DEFAULT_ANTHROPIC_MODEL);
+      expect(res.model).toBe(DEFAULT_ANTHROPIC_MODEL);
     } finally {
       delete process.env.PORTFOLIO_ANALYSIS_MODEL;
       vi.resetModules();
@@ -629,7 +631,7 @@ describe('result envelope', () => {
       'portfolios', 'redFlags', 'score', 'scoreNote', 'summary', 'version',
     ]);
     expect(res.version).toBe(1);
-    expect(res.model).toBe('claude-sonnet-4-5');
+    expect(res.model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(res.analyzedAt).toBe(NOW);
   });
 

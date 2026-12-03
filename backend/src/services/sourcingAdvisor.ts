@@ -8,6 +8,7 @@
 //
 // Cost and latency are bounded: one generation per plan, reused for up to 24 h while the facts are unchanged, regenerated (at most every
 // 15 min) when they change, and on demand with a 60 s cool-down. Never fire-and-forget: Vercel can freeze the function once it responds.
+import { resolveModel, temperatureParams } from '../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'node:crypto';
 import { query, queryOne } from '../db/index.js';
@@ -16,7 +17,7 @@ import { EXCEPTION_LABELS } from '../utils/sourcingTimeline.js';
 import { istDate } from '../utils/workingDays.js';
 import { getPlanView, PlanView } from './sourcingPlans.js';
 
-const MODEL = process.env.SOURCING_ADVICE_MODEL || 'claude-sonnet-4-5';
+const MODEL = resolveModel('SOURCING_ADVICE_MODEL');
 
 export type Impact = 'high' | 'medium' | 'low';
 export interface AdviceStep { id: string; title: string; detail: string; channel: string | null; exception_id: string | null; impact: Impact; owner: 'HR' | 'Hiring Manager' }
@@ -221,7 +222,7 @@ async function askModel(facts: AdviceFacts): Promise<Advice | null> {
   // steps instead of the platform killing the request (the first version could spend 30 s + a retry + 30 s here).
   const client = new Anthropic({ timeout: 22_000, maxRetries: 0 });
   const msg = await client.messages.create({
-    model: MODEL, max_tokens: 2000, temperature: 0.3, system: SYSTEM_PROMPT,
+    model: MODEL, max_tokens: 2000, ...temperatureParams(MODEL, 0.3), system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: `<facts>\n${JSON.stringify(facts)}\n</facts>` }],
   });
   const text = msg.content.map(b => (b.type === 'text' ? b.text : '')).join('');

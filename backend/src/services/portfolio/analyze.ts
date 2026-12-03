@@ -1,5 +1,6 @@
 // WORKER-ONLY (see browser.ts). Turns captured portfolio evidence into the
 // structured review + the 9th ResumeIQ dimension.
+import { resolveModel } from '../../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { Candidate, Role } from '../../types/index.js';
 import { buildRoleRequirementsSection } from '../resumeIQ.js';
@@ -10,7 +11,7 @@ import {
 } from './rubric.js';
 import { PortfolioAnalysisResult, PortfolioReviewed } from './types.js';
 
-const MODEL = process.env.PORTFOLIO_ANALYSIS_MODEL || 'claude-sonnet-4-5';
+const MODEL = resolveModel('PORTFOLIO_ANALYSIS_MODEL');
 const MAX_IMAGES = 14;
 
 const SYSTEM = `You are a senior design-hiring reviewer at DigitalPaani, a water-tech AI company that builds operations software for factory workers, field technicians and plant managers. You review a candidate's PORTFOLIO — screenshots and text captured from their portfolio website(s) — and judge it against the role requirements and the hiring manager's criteria you are given.

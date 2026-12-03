@@ -29,6 +29,7 @@ vi.mock('../db/index.js', () => ({
   }),
 }));
 
+import { DEFAULT_ANTHROPIC_MODEL } from '../config/anthropicModel.js';
 import { getAdvice } from './sourcingAdvisor.js';
 import type { PlanView } from './sourcingPlans.js';
 
@@ -250,5 +251,41 @@ describe('getAdvice — plans it advises on, and when it does not call the model
     const [ra, rb] = await Promise.all([a, b]);
     expect(h.create).toHaveBeenCalledTimes(1);
     expect(ra!.generated_at).toBe(rb!.generated_at);
+  });
+});
+
+// The advisor reads its model ONCE, at module load (like the portfolio analyzer), so each case imports a fresh copy under its own env.
+describe('getAdvice — which model is sent, and whether temperature goes with it', () => {
+  const KEYS = ['SOURCING_ADVICE_MODEL', 'ANTHROPIC_MODEL'] as const;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => { for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; } vi.resetModules(); });
+  afterEach(() => { for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } vi.resetModules(); });
+
+  const requestWith = async (env: Record<string, string>) => {
+    Object.assign(process.env, env);
+    const fresh = await import('./sourcingAdvisor.js');
+    h.create.mockResolvedValue(modelAnswer());
+    const out = await fresh.getAdvice('R003', {}, NOW);
+    return { req: h.create.mock.calls[0][0] as Record<string, unknown>, out };
+  };
+
+  it('the default model keeps temperature 0.3 in the request', async () => {
+    const { req, out } = await requestWith({});
+    expect(req.model).toBe(DEFAULT_ANTHROPIC_MODEL);
+    expect(req.temperature).toBe(0.3);
+    expect(out!.model).toBe(DEFAULT_ANTHROPIC_MODEL);
+  });
+
+  it('ANTHROPIC_MODEL=claude-sonnet-5-5 switches the model and sends NO temperature (that model answers 400 to it)', async () => {
+    const { req, out } = await requestWith({ ANTHROPIC_MODEL: 'claude-sonnet-5-5' });
+    expect(req.model).toBe('claude-sonnet-5-5');
+    expect('temperature' in req).toBe(false);
+    expect(out!.model).toBe('claude-sonnet-5-5');
+  });
+
+  it('SOURCING_ADVICE_MODEL wins over ANTHROPIC_MODEL', async () => {
+    const { req } = await requestWith({ SOURCING_ADVICE_MODEL: 'claude-haiku-4-5', ANTHROPIC_MODEL: 'claude-sonnet-5-5' });
+    expect(req.model).toBe('claude-haiku-4-5');
+    expect(req.temperature).toBe(0.3);
   });
 });

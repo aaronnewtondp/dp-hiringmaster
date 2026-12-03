@@ -100,7 +100,10 @@ describe('scoreCandidate prompt', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-09-30T12:00:00Z'));
     createMock.mockReset();
-    createMock.mockResolvedValue({ content: [{ type: 'text', text: '{}' }] });
+    // A usable reply (the prompt is what these tests read; an unusable reply now throws, see resumeIQ.parse.test.ts)
+    const dim = { score: 5, note: 'n' };
+    const ok = { technical: dim, experience: dim, industryFit: dim, cultureFit: dim, roleAlignment: dim, trajectory: dim, leadership: dim, communication: dim, avgScore: 5, strengths: ['a', 'b', 'c'], redFlags: [], summary: 's', recommendation: 'Maybe' };
+    createMock.mockResolvedValue({ content: [{ type: 'text', text: JSON.stringify(ok) }] });
   });
 
   afterEach(() => {

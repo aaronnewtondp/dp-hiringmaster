@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_MODEL } from '../../config/anthropicModel.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import type { Candidate, Role } from '../../types/index.js';
@@ -190,7 +191,7 @@ const estimate = (blocks: ContentBlock[], pagesByData: Record<string, number> = 
 const BUSY_TEXT = 'the reviewer service was busy or unavailable';
 const REFUSED_TEXT = 'the reviewer service could not process the request';
 
-const ENV_KEYS = ['PORTFOLIO_ANALYSIS_MODEL', 'PORTFOLIO_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'] as const;
+const ENV_KEYS = ['PORTFOLIO_ANALYSIS_MODEL', 'ANTHROPIC_MODEL', 'PORTFOLIO_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 let consoleError: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -217,7 +218,7 @@ describe('request sent to messages.create', () => {
     expect(h.create).toHaveBeenCalledTimes(1);
     const req = lastRequest();
     expect(Object.keys(req).sort()).toEqual(['max_tokens', 'messages', 'model', 'system', 'temperature']);
-    expect(req.model).toBe('claude-sonnet-4-5');
+    expect(req.model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(req.max_tokens).toBe(6000);
     expect(req.temperature).toBe(0);
     expect(req.system).toBe(MARKETING_SYSTEM);
@@ -277,8 +278,29 @@ describe('request sent to messages.create', () => {
 
     process.env.PORTFOLIO_ANALYSIS_MODEL = '';
     const res2 = await run();
-    expect(lastRequest().model).toBe('claude-sonnet-4-5');
-    expect(res2.model).toBe('claude-sonnet-4-5');
+    expect(lastRequest().model).toBe(DEFAULT_ANTHROPIC_MODEL);
+    expect(res2.model).toBe(DEFAULT_ANTHROPIC_MODEL);
+  });
+
+  it('ANTHROPIC_MODEL=claude-sonnet-5-5 switches the model and drops temperature (that model answers 400 to it); the default and haiku-4 keep temperature 0', async () => {
+    process.env.ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+    const res = await run();
+    expect(lastRequest().model).toBe('claude-sonnet-5-5');
+    expect(res.model).toBe('claude-sonnet-5-5');
+    expect('temperature' in lastRequest()).toBe(false);
+    expect(Object.keys(lastRequest()).sort()).toEqual(['max_tokens', 'messages', 'model', 'system']);
+
+    delete process.env.ANTHROPIC_MODEL;
+    await run();
+    expect(lastRequest().model).toBe(DEFAULT_ANTHROPIC_MODEL);
+    expect(lastRequest().temperature).toBe(0);
+
+    // the feature variable wins over ANTHROPIC_MODEL
+    process.env.ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+    process.env.PORTFOLIO_ANALYSIS_MODEL = 'claude-haiku-4-5';
+    await run();
+    expect(lastRequest().model).toBe('claude-haiku-4-5');
+    expect(lastRequest().temperature).toBe(0);
   });
 
   it('a failure is not retried here (the queue retries); it goes up WITHOUT the API\'s own words and keeps its status', async () => {
@@ -1161,7 +1183,7 @@ describe('result envelope', () => {
     ]);
     expect(res.version).toBe(1);
     expect(res.kind).toBe('marketing_work');
-    expect(res.model).toBe('claude-sonnet-4-5');
+    expect(res.model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(res.analyzedAt).toBe(NOW);
     expect(res.claimText).toBe('See https://jane.design');
   });
@@ -1973,7 +1995,7 @@ describe('a result reached without a model call is marked model "none" and is ne
   });
 
   it('a review the model really wrote carries the model\'s name, never "none"', async () => {
-    expect((await run()).model).toBe('claude-sonnet-4-5');
+    expect((await run()).model).toBe(DEFAULT_ANTHROPIC_MODEL);
   });
 
   it('the no-model result still lists the links we were told about, and HR keeps every opened link in portfolios with its reason', async () => {
@@ -2736,7 +2758,7 @@ describe('a 400 that names the block it refused: only that block goes, then the 
     expect(joined(retried)).toContain('Campaign pages');
     expect(joined(retried)).toContain('- 1 image could not be sent to the reviewer');
     expect(res.evidenceNotes).toContain('An image the reviewer service refused was left out - the rest was reviewed');
-    expect(res.model).toBe('claude-sonnet-4-5');
+    expect(res.model).toBe(DEFAULT_ANTHROPIC_MODEL);
   });
 
   it('a refused document is removed alone: another document in the request stays', async () => {

@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_MODEL } from '../config/anthropicModel.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Role } from '../types/index.js';
 
@@ -24,6 +25,7 @@ const role = (over: Record<string, unknown> = {}) => ({ title: 'Synthetic Role',
 const aiReply = (obj: unknown) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 
 beforeEach(() => {
+  delete process.env.ANTHROPIC_MODEL;   // keep the "default model" assertions hermetic
   h.query.mockReset().mockResolvedValue([]);
   h.create.mockReset().mockResolvedValue(aiReply({ range_min: 18, range_max: 28, rationale: 'Synthetic rationale.' }));
 });
@@ -148,10 +150,10 @@ describe('getCompBenchmark: the band taken from the row', () => {
 });
 
 describe('getCompBenchmark: the model is the last resort', () => {
-  it('no rows at all: one model call (claude-sonnet-4-5, 512 tokens) and an ai_estimate result without a benchmark id', async () => {
+  it('no rows at all: one model call (the default model, 512 tokens) and an ai_estimate result without a benchmark id', async () => {
     const out = await getCompBenchmark(role());
     expect(h.create).toHaveBeenCalledTimes(1);
-    expect(h.create.mock.calls[0][0].model).toBe('claude-sonnet-4-5');
+    expect(h.create.mock.calls[0][0].model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(h.create.mock.calls[0][0].max_tokens).toBe(512);
     expect(out).toEqual({ source: 'ai_estimate', range_min: 18, range_max: 28, currency: 'LPA', rationale: 'Synthetic rationale.' });
     expect('benchmark_id' in out).toBe(false);
