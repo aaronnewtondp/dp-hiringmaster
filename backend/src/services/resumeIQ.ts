@@ -27,6 +27,41 @@ export interface ResumeIQResult {
   resumeRead:     boolean;  // false if resume text could not be fetched
 }
 
+/** A model call is bounded well inside the 60 s function limit (see the call in scoreCandidate). */
+export const SCORING_REQUEST_TIMEOUT_MS = 30_000;
+export const SCORING_REQUEST_RETRIES = 1;
+
+const DIMENSION_KEYS = ['technical', 'experience', 'industryFit', 'cultureFit', 'roleAlignment', 'trajectory', 'leadership', 'communication'] as const;
+
+/** Is this the shape the rest of the pipeline writes to the database? An object with the 8 dimensions and a finite average. */
+function isScoringShape(v: unknown): v is Omit<ResumeIQResult, 'resumeRead'> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return typeof o.avgScore === 'number' && Number.isFinite(o.avgScore)
+    && DIMENSION_KEYS.every(k => !!o[k] && typeof o[k] === 'object' && !Array.isArray(o[k]));
+}
+
+/**
+ * Reads the model's reply. Strips markdown fences, and when the reply is prose around one JSON object (a different model may add a
+ * sentence before it) reads the outermost {...}. A reply that still is not a usable scoring result THROWS: it must never become an
+ * all-zero "score" — that was persisted as score_avg=0, counted as scored by the backfill and never revisited. The caller
+ * (runResumeIQScoring) turns the throw into {scored:false} and leaves score_avg NULL, so the application is retried.
+ */
+export function parseScoringReply(rawText: string): Omit<ResumeIQResult, 'resumeRead'> {
+  const cleaned = rawText.replace(/```json|```/g, '').trim();
+  const candidates = [cleaned];
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(cleaned.slice(first, last + 1));
+  for (const text of candidates) {
+    try {
+      const v = JSON.parse(text);
+      if (isScoringShape(v)) return v;
+    } catch { /* try the next reading */ }
+  }
+  throw new Error('ResumeIQ: the model reply was not a usable scoring result (not JSON, cut off, or missing dimensions); nothing was saved');
+}
+
 // ─── Main scoring function ────────────────────────────────────────────────────
 // Mirrors the digitalpaani-candidate-scoring skill's Step 5 prompt exactly, so
 // scores are consistent whether generated from the HMS app or the Claude skill.
@@ -98,40 +133,21 @@ strengths = exactly 3 strings, redFlags = array (empty if none).`;
   const response = await client.messages.create({
     model: resolveModel(),
     // 1024 was tight enough that a verbose strengths/redFlags/summary could
-    // truncate the JSON mid-response, causing a JSON.parse failure that
-    // silently fell back to an all-zero "Scoring failed" result — 2048
+    // truncate the JSON mid-response, causing a JSON.parse failure — 2048
     // gives real headroom without materially raising cost/latency.
     max_tokens: 2048,
     messages: [{ role: 'user', content: prompt }],
+  }, {
+    // The SDK default is 10 minutes with 2 retries, far past a 60 s function: bound the call so a stalled one fails (and is retried by the
+    // caller, never persisted) instead of running on after the request has answered.
+    timeout: SCORING_REQUEST_TIMEOUT_MS,
+    maxRetries: SCORING_REQUEST_RETRIES,
   });
 
   const textBlock = response.content.find(b => b.type === 'text');
-  const rawText = textBlock && 'text' in textBlock ? textBlock.text : '{}';
+  const rawText = textBlock && 'text' in textBlock ? textBlock.text : '';
 
-  // Strip any accidental markdown fences before parsing
-  const cleaned = rawText.replace(/```json|```/g, '').trim();
-
-  let parsed: Omit<ResumeIQResult, 'resumeRead'>;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    // Fallback — should rarely happen given the strict prompt
-    parsed = {
-      technical:     { score: 0, note: 'Scoring failed' },
-      experience:    { score: 0, note: 'Scoring failed' },
-      industryFit:   { score: 0, note: 'Scoring failed' },
-      cultureFit:    { score: 0, note: 'Scoring failed' },
-      roleAlignment: { score: 0, note: 'Scoring failed' },
-      trajectory:    { score: 0, note: 'Scoring failed' },
-      leadership:    { score: 0, note: 'Scoring failed' },
-      communication: { score: 0, note: 'Scoring failed' },
-      avgScore: 0,
-      strengths: ['Unable to score', 'Unable to score', 'Unable to score'],
-      redFlags: ['AI scoring returned invalid output — retry needed'],
-      summary: 'Automated scoring failed; manual review required.',
-      recommendation: 'Maybe',
-    };
-  }
+  const parsed = parseScoringReply(rawText);
 
   return { ...parsed, resumeRead };
 }

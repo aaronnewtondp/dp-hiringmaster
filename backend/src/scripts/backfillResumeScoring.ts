@@ -6,7 +6,9 @@
 //   HMS_API_URL=https://<your-backend>.vercel.app ROLE_INGEST_SECRET=... \
 //     npx tsx src/scripts/backfillResumeScoring.ts [--since 2026-11-28] [--role R007] [--statuses Active,"Hold for Future"] [--limit 3] [--dry-run]
 //
-// Start with --dry-run: it prints how many applications are unscored and changes nothing.
+// Start with --dry-run: it prints how many applications are unscored and changes nothing. Then score ONE real row first
+// (--limit 1 --role <id>) and look at it before the full run: a new model may answer in a shape the prompt does not expect. (A reply that is not a usable
+// scoring result is never saved — the row stays unscored and is reported as NOT scored — so a bad format shows up as failures, not as zero scores.)
 //
 // Output is counts and application ids only. The script STOPS (exit 1) when a whole page fails to score: that is what a retired or
 // misconfigured model looks like, and looping on it would only hammer the API and the model for nothing. Fix the cause (see CLAUDE.md,
@@ -44,7 +46,8 @@ async function main() {
   if (!Number.isInteger(limit) || limit < 1 || limit > 3) { console.error(`--limit must be a whole number from 1 to 3 (got "${limitArg}")`); process.exit(1); }
   const dryRun = has('dry-run');
 
-  let offset = 0, scored = 0, failed = 0, pages = 0;
+  let offset = 0, scored = 0, failed = 0, pages = 0, stillRunning = 0;
+  const startedAt = new Date().toISOString();
   for (;;) {
     const res = await fetch(`${base}/api/applications/scoring-backfill`, {
       method: 'POST',
@@ -59,6 +62,7 @@ async function main() {
       if (dryRun) break;
     }
     for (const r of body.results) console.log(`  ${r.id}: ${r.scored ? 'scored' : `NOT scored — ${r.error ?? 'unknown'}`}`);
+    stillRunning += body.results.filter(r => (r.error ?? '').startsWith('Still running')).length;
     scored += body.scored;
     failed += body.failed;
     // A whole page that failed is the retired-model situation (or a missing key): stop instead of hammering the API.
@@ -73,6 +77,11 @@ async function main() {
   }
   if (dryRun) { console.log('Dry run finished.'); return; }
   console.log(`\nDone. scored: ${scored}, could not be scored this run: ${failed}${failed ? ' — run the script again to retry those' : ''}`);
+  if (stillRunning) {
+    console.warn(`\nWARNING: ${stillRunning} scoring(s) were still running when their page answered. They continue on the server unawaited and may not have finished writing everything (the activity row, and for R007/R019 the queued portfolio review).`);
+    console.warn('Check afterwards: re-run this script (it only picks up rows still unscored), and for R007 and R019 run backfillPortfolioReviews.ts (portfolio-backfill) for the role: it queues scored applications whose portfolio review never started.');
+  }
+  console.log(`\nCheck for zero scores written during this run (expected 0 rows):\n  SELECT count(*) FROM applications WHERE score_avg = 0 AND score_computed_at >= '${startedAt}';`);
   if (failed) process.exitCode = 2;
 }
 main().catch(e => { console.error(e); process.exit(1); });
