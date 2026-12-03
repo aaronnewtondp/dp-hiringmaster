@@ -30,6 +30,7 @@ const sent = () => createMock.mock.calls[0][0];
 const promptOf = () => sent().messages[0].content as string;
 
 beforeEach(() => {
+  delete process.env.ANTHROPIC_MODEL;   // a developer who exported it must not break the "default model" assertions
   createMock.mockReset();
   createMock.mockResolvedValue(reply(goodResult()));
 });

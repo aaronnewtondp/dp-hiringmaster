@@ -25,6 +25,7 @@ const role = (over: Record<string, unknown> = {}) => ({ title: 'Synthetic Role',
 const aiReply = (obj: unknown) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj) }] });
 
 beforeEach(() => {
+  delete process.env.ANTHROPIC_MODEL;   // keep the "default model" assertions hermetic
   h.query.mockReset().mockResolvedValue([]);
   h.create.mockReset().mockResolvedValue(aiReply({ range_min: 18, range_max: 28, rationale: 'Synthetic rationale.' }));
 });

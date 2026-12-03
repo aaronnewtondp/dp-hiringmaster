@@ -12,7 +12,7 @@ the architecture and its rules (read it first); `ROADMAP.md` is the phase-by-pha
 | Backend | Node.js 22 + Express + TypeScript (run with `tsx`, no build step locally) |
 | Database | PostgreSQL 16 — Docker locally, Supabase in production; `backend/src/db/schema.sql` is the permanent record of the schema |
 | Auth | Google OAuth restricted to `@digitalpaani.com`, exchanged for an HMS JWT (24 h); four personas: `hr_recruiter` (shown as HR/Admin), `hiring_manager`, `leadership`, `super_admin` |
-| AI | Anthropic API, model `claude-sonnet-4-5`: ResumeIQ scoring, JD content, the portfolio / work-sample review, sourcing advice |
+| AI | Anthropic API, default model `claude-sonnet-4-6` (`backend/src/config/anthropicModel.ts`, switchable with `ANTHROPIC_MODEL`): ResumeIQ scoring, JD content, the portfolio / work-sample review, sourcing advice |
 | Files | Google Drive via a service account (resumes, generated JD PDFs); Gmail (assignment e-mails) and Calendar (interview invites) through the same delegation |
 | Intake | Google Forms → Sheets → Apps Script → shared-secret webhooks (`/api/roles/ingest`, `/api/candidates/ingest`) |
 | Deployment | Vercel, frontend and backend as two separate projects; background work is awaited inline or run by Vercel Cron / a Vercel Queue worker (no `node-cron`, no fire-and-forget) |
