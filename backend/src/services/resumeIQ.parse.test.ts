@@ -1,3 +1,4 @@
+import { DEFAULT_ANTHROPIC_MODEL } from '../config/anthropicModel.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Role, Candidate } from '../types/index.js';
 
@@ -126,10 +127,10 @@ describe('scoreCandidate: resumeRead', () => {
 });
 
 describe('scoreCandidate: the request', () => {
-  it('uses claude-sonnet-4-5, max_tokens 2048 and exactly one user message', async () => {
+  it('uses the default model, max_tokens 2048 and exactly one user message', async () => {
     await scoreCandidate(candidate, role, 'r');
     expect(createMock).toHaveBeenCalledTimes(1);
-    expect(sent().model).toBe('claude-sonnet-4-5');
+    expect(sent().model).toBe(DEFAULT_ANTHROPIC_MODEL);
     expect(sent().max_tokens).toBe(2048);
     expect(sent().messages).toHaveLength(1);
     expect(sent().messages[0].role).toBe('user');

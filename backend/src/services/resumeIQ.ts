@@ -1,3 +1,4 @@
+import { resolveModel } from '../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { Candidate, Role } from '../types/index.js';
 
@@ -95,7 +96,7 @@ recommendation = "Strong Yes"|"Yes"|"Maybe"|"No",
 strengths = exactly 3 strings, redFlags = array (empty if none).`;
 
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-5',
+    model: resolveModel(),
     // 1024 was tight enough that a verbose strengths/redFlags/summary could
     // truncate the JSON mid-response, causing a JSON.parse failure that
     // silently fell back to an all-zero "Scoring failed" result — 2048

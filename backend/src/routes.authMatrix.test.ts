@@ -58,6 +58,7 @@ const GATES: Record<string, Gate> = {
   'POST /api/roles/ingest': 'ingest',
   'POST /api/candidates/ingest': 'ingest',
   'POST /api/applications/portfolio-backfill': 'ingest',
+  'POST /api/applications/scoring-backfill': 'ingest',
 
   'POST /api/cron/sla-check': 'cron',
   'POST /api/cron/email-digest': 'cron',
@@ -185,10 +186,12 @@ const PUBLIC_ANONYMOUS_STATUS: Record<string, number> = {
 };
 
 /** The routes that take a shared secret instead of a JWT, which header it travels in, and what an empty body is told once past the gate. */
-const SECRET_ROUTES: Record<string, { header: string; env: string; pastTheGate: string }> = {
+const SECRET_ROUTES: Record<string, { header: string; env: string; pastTheGate: string; probe?: object }> = {
   'POST /api/roles/ingest':                    { header: 'x-ingest-secret', env: 'ROLE_INGEST_SECRET',      pastTheGate: 'job_title is required' },
   'POST /api/candidates/ingest':               { header: 'x-ingest-secret', env: 'CANDIDATE_INGEST_SECRET', pastTheGate: 'email and full_name are required' },
   'POST /api/applications/portfolio-backfill': { header: 'x-ingest-secret', env: 'ROLE_INGEST_SECRET',      pastTheGate: 'role_id required' },
+  // every field of this body is optional, so a bare body is valid: the probe is an invalid limit
+  'POST /api/applications/scoring-backfill':   { header: 'x-ingest-secret', env: 'ROLE_INGEST_SECRET',      pastTheGate: 'limit must be a whole number', probe: { limit: 0 } },
 };
 
 const SECRETS = { ROLE_INGEST_SECRET: 'role-ingest-test-secret', CANDIDATE_INGEST_SECRET: 'candidate-ingest-test-secret', CRON_SECRET: 'cron-test-secret' };
@@ -223,7 +226,7 @@ describe('the route table is exactly the documented one', () => {
     const stale = documented.filter(k => !actual.includes(k));
     // A new route lands in `undocumented`: decide who may call it, add it to GATES, and (unless it is public) give it authenticate.
     expect({ undocumented, stale }).toEqual({ undocumented: [], stale: [] });
-    expect(actual).toHaveLength(111);   // 90 + the 21 plan-detailing routes
+    expect(actual).toHaveLength(112);   // 90 + the 21 plan-detailing routes + the ResumeIQ scoring backfill
   });
 
   it('apart from routes and routers the app holds only the documented middleware, in this order — a plain app.use(path, handler) would answer outside the table above', () => {
@@ -449,7 +452,7 @@ describe('endpoints that take a shared secret instead of a JWT', () => {
   });
 
   it.each(secretRoutes.map(r => [r.key, r] as const))('%s lets the right secret in (a bare body then fails its own validation, so the gate is not simply always closed)', async (_key, r) => {
-    const res = await api.request(r.method, r.path, { headers: { [r.header]: SECRETS[r.env as keyof typeof SECRETS] }, body: {} });
+    const res = await api.request(r.method, r.path, { headers: { [r.header]: SECRETS[r.env as keyof typeof SECRETS] }, body: r.probe ?? {} });
     expect(res.status).toBe(400);
     expect(res.body.error).toContain(r.pastTheGate);
   });
@@ -459,6 +462,7 @@ describe('endpoints that take a shared secret instead of a JWT', () => {
     expect(await opens('POST /api/candidates/ingest', SECRETS.ROLE_INGEST_SECRET)).toBe(false);
     expect(await opens('POST /api/roles/ingest', SECRETS.CANDIDATE_INGEST_SECRET)).toBe(false);
     expect(await opens('POST /api/applications/portfolio-backfill', SECRETS.CANDIDATE_INGEST_SECRET)).toBe(false);
+    expect(await opens('POST /api/applications/scoring-backfill', SECRETS.CANDIDATE_INGEST_SECRET)).toBe(false);
     expect(await opens('POST /api/roles/ingest', SECRETS.ROLE_INGEST_SECRET)).toBe(true);
   });
 

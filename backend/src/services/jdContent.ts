@@ -1,3 +1,4 @@
+import { resolveModel } from '../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { Role } from '../types/index.js';
 import { WhyIconKey, WHY_ICON_KEYS, classifyVariant, JdVariant } from './pdf/theme.js';
@@ -117,7 +118,7 @@ ${TAGS_RULE}
 ${SOCIAL_BULLETS_RULE}`;
 
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-5',
+    model: resolveModel(),
     max_tokens: 2048,
     messages: [{ role: 'user', content: prompt }],
   });
@@ -175,7 +176,7 @@ Return ONLY valid JSON, no markdown, no code fences, matching exactly this shape
 ${EXTRACTION_RULES}`;
 
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-5',
+    model: resolveModel(),
     max_tokens: 2048,
     messages: [{ role: 'user', content: prompt }],
   });

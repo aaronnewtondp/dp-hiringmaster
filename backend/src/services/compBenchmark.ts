@@ -1,3 +1,4 @@
+import { resolveModel } from '../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { query } from '../db/index.js';
 import { Role } from '../types/index.js';
@@ -94,7 +95,7 @@ Rules: range_min/range_max are plain numbers in LPA (range_max > range_min). rat
 sentences explaining the estimate.`;
 
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-5',
+    model: resolveModel(),
     max_tokens: 512,
     messages: [{ role: 'user', content: prompt }],
   });

@@ -446,6 +446,11 @@ live.
 - [x] Stale comments in the CI files fixed: the "659 tests" count (`.github/README.md`, CLAUDE.md), `audit.yml`'s "Dependabot alerts are off", and the
       `frontend/src/services/api.ts` comments about axios array params (bracket form `key[]=a&key[]=b`; `api.test.ts` pins the real format).
 
+- [x] **Anthropic model retired (2026-11-30): scoring stopped silently.** `claude-sonnet-4-5` was retired; every model call answered 404 and `runResumeIQScoring()` only logged it, so from about 2026-11-28 no application was scored (199 unscored in production, 166 of them R007).
+      **Fixed on branch `fix/anthropic-model-retired`:** one config module (`backend/src/config/anthropicModel.ts`, default `claude-sonnet-4-6`, switchable by `ANTHROPIC_MODEL` / `PORTFOLIO_ANALYSIS_MODEL` / `SOURCING_ADVICE_MODEL`, `temperature` sent only to models that accept it),
+      a guard test against raw model ids, and `POST /api/applications/scoring-backfill` + `scripts/backfillResumeScoring.ts`. Details and the safe order of use: CLAUDE.md "Anthropic model". **Still to do by a human:** merge, deploy both Vercel projects, then run the backfill (dry run first).
+      Not done: a visible signal when scoring fails (an alert or dashboard count of unscored applications); today the only trace is a `console.error`.
+
 ### Open product issues found by the test suites (verified on `origin/main`, 2026-11-05)
 Each was confirmed by reading the code and, where it says "verified", by calling a local disposable stack. Where a test pins the behaviour it is
 named: fixing the issue turns that test red on purpose (see the "TODAY" / `characterization:` tests), so change the test with the fix.
