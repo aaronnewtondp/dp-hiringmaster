@@ -14,7 +14,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.24.0",
     "@sparticuz/chromium": "143.0.4",
-    "@vercel/queue": "^0.11.0",
+    "@vercel/queue": "^0.11.1",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^18.0.10",
@@ -25,9 +25,9 @@
     "googleapis": "^189.0.0",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
-    "nodemailer": "^10.6.1",
+    "nodemailer": "^10.6.3",
     "pdf-parse": "^2.4.5",
-    "pdfkit": "^0.20.2",
+    "pdfkit": "^0.21.0",
     "pdfmake": "^0.2.23",
     "pg": "^8.23.1",
     "puppeteer-core": "24.32.0",
@@ -38,13 +38,13 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.6",
-    "@types/node": "^22.10.0",
+    "@types/node": "^22.20.7",
     "@types/nodemailer": "^6.4.15",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^5.5.3",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": "22.x"
