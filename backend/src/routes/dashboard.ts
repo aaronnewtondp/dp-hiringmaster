@@ -3,7 +3,8 @@ import { query, queryOne } from '../db/index.js';
 import { authenticate } from '../middleware/auth.js';
 import { Priority, STAGE_ORDER } from '../types/index.js';
 import { runSlaCheck, NON_ACTIONABLE_ALERT_TYPES } from '../jobs/slaChecker.js';
-import { parseRoleFilters, buildRoleFilterSql, roleIdsSubquery, applyHiringManagerRoleLock } from '../utils/roleFilters.js';
+import { parseRoleFilters, buildRoleFilterSql, roleIdsSubquery, applyRoleVisibility } from '../utils/roleFilters.js';
+import { hiddenRoleIdsOf, hiddenFragment, visiblePendingActionSql } from '../utils/roleAccess.js';
 import { computeAging } from '../utils/aging.js';
 import { fetchSlaBreachRows, buildHiringFunnelSnapshot } from '../utils/hiringFunnelSnapshot.js';
 import { buildSlaByRole, RoleMeta } from '../utils/slaByRole.js';
@@ -91,7 +92,11 @@ router.get('/', async (req: Request, res: Response) => {
   // for this persona. A sentinel, unmatchable id is used when the HM owns
   // no roles at all (rather than leaving roleIds empty, which
   // buildRoleFilterSql would treat as "no filter" — i.e. everyone's data).
-  await applyHiringManagerRoleLock(filters, req.user!);
+  // The same call also carries req.hiddenRoleIds (restricted roles this caller is not on the allow-list of — whatever the
+  // persona) into the filters, so EVERY query below that is built from `filters` leaves those roles out: KPIs, funnel, aging,
+  // low pipeline, SLA breaches, source quality, time to fill, velocity, joining risk. The SLA engine itself keeps running over
+  // a restricted role (the people allowed to see it still get its alerts); only what is READ here is filtered.
+  await applyRoleVisibility(filters, req.user!, hiddenRoleIdsOf(req));
 
   // Hiring Funnel Snapshot's own owner filter — independent of the master
   // role filters above, scopes just the SLA-breach query/section below.
@@ -176,7 +181,7 @@ router.get('/', async (req: Request, res: Response) => {
     // role filters — these candidates have no role_id by definition, so any
     // active filter makes this number incoherent; the frontend shows N/A in
     // that case rather than sending a filter this query can't honor.
-    countUnmatchedCandidates(),
+    countUnmatchedCandidates(hiddenRoleIdsOf(req)),
 
     // SLA breach rows — every unresolved pending_actions row produced by the
     // stage-driven breach engine (slaChecker.ts's STAGE_SLA_ACTION_TYPES),
@@ -711,7 +716,7 @@ router.get('/funnel-snapshot', async (req: Request, res: Response) => {
   await maybeRunSlaCheck();
 
   const filters = parseRoleFilters(req.query as Record<string, unknown>);
-  await applyHiringManagerRoleLock(filters, req.user!);
+  await applyRoleVisibility(filters, req.user!, hiddenRoleIdsOf(req));
 
   const ownerParam = typeof req.query.owner === 'string' &&
     (req.query.owner === 'HR / Recruiter' || req.query.owner === 'Hiring Manager')
@@ -731,7 +736,7 @@ router.get('/sla-by-role', async (req: Request, res: Response) => {
   await maybeRunSlaCheck();
 
   const filters = parseRoleFilters(req.query as Record<string, unknown>);
-  await applyHiringManagerRoleLock(filters, req.user!);
+  await applyRoleVisibility(filters, req.user!, hiddenRoleIdsOf(req));
 
   const ownerParam = typeof req.query.owner === 'string' &&
     (req.query.owner === 'HR / Recruiter' || req.query.owner === 'Hiring Manager')
@@ -756,7 +761,7 @@ router.get('/sourcing', async (req: Request, res: Response) => {
   try {
     await maybeRunSourcingCheck();
     const filters = parseRoleFilters(req.query as Record<string, unknown>);
-    await applyHiringManagerRoleLock(filters, req.user!);
+    await applyRoleVisibility(filters, req.user!, hiddenRoleIdsOf(req));
     const isHm = req.user!.persona === 'hiring_manager';
     const sub = roleIdsSubquery(filters, 1);
     const scope = sub ? ` AND r.id IN ${sub.sql}` : '';
@@ -830,13 +835,27 @@ router.get('/sourcing', async (req: Request, res: Response) => {
 // ─── GET /api/dashboard/pending — just the pending actions queue ──────────────
 router.get('/pending', async (req: Request, res: Response) => {
   const persona = req.user!.persona;
+  // Restricted roles this caller may not see (any persona). A pending action is about a hidden role when the role of its
+  // application (the current one), else its own role_id, is hidden; some writers insert rows with NO role_id (the 'Schedule
+  // interview' and 'Founder Review' actions, a few SLA rows), so the application's role is consulted first and a NULL-safe test
+  // is used. Applied in SQL before the 100-row LIMIT, so a hidden row can neither show nor push a visible one out of the window.
+  const hidden = hiddenRoleIdsOf(req);
 
-  const pendingSql = (ownerFilterSql: string) =>
-    `SELECT pa.*, a.candidate_id
+  const pendingSql = (ownerFilterSql: string, params: unknown[]): { sql: string; params: unknown[] } => {
+    const visibility = hidden.length ? ` AND ${visiblePendingActionSql('pa', 'a', params.length + 1)}` : '';
+    return {
+      sql: `SELECT pa.*, a.candidate_id
      FROM pending_actions pa
      LEFT JOIN applications a ON a.id = pa.application_id
-     WHERE pa.resolved=false ${ownerFilterSql}
-     ORDER BY pa.priority_level DESC, pa.created_at ASC LIMIT 100`;
+     WHERE pa.resolved=false ${ownerFilterSql}${visibility}
+     ORDER BY pa.priority_level DESC, pa.created_at ASC LIMIT 100`,
+      params: hidden.length ? [...params, hidden] : params,
+    };
+  };
+  const runPending = (ownerFilterSql: string, params: unknown[]) => {
+    const q = pendingSql(ownerFilterSql, params);
+    return query<PendingRow>(q.sql, q.params);
+  };
   type PendingRow = { action_type: string; candidate_id: string | null };
 
   let rows: PendingRow[];
@@ -857,18 +876,21 @@ router.get('/pending', async (req: Request, res: Response) => {
     // Hiring Manager persona's own rules still compare the token name; that predates this and is left as it was.)
     const me = await queryOne<{ name: string }>(`SELECT name FROM users WHERE id = $1`, [req.user!.userId]);
     const myName = me?.name ?? req.user!.name;
+    // A role this person is named on but may not see (restricted, not on its allow-list) is not "theirs" here: it never reaches
+    // hm_roles, so it opens no Hiring Manager queue and is not listed.
     hm_roles = await query<{ id: string; title: string }>(
-      `SELECT id, title FROM roles WHERE ${namedHiringManagerSql('hiring_manager_name', '$1')} ORDER BY title`, [myName]);
+      `SELECT id, title FROM roles WHERE ${namedHiringManagerSql('hiring_manager_name', '$1')}${hiddenFragment(hidden, 'id', 2)} ORDER BY title`,
+      hidden.length ? [myName, hidden] : [myName]);
     // Two windows of 100, one per owner group: a role with a big pile of unreviewed applicants (one 'Resume Shortlist
     // Pending' row each) must not push the Leadership alerts out of the response, nor a pile of old Leadership rows
     // push the Hiring Manager rows out.
     const [own, hm] = await Promise.all([
-      query<PendingRow>(pendingSql(`AND owner_type='Leadership / Founders'`), []),
+      runPending(`AND owner_type='Leadership / Founders'`, []),
       hm_roles.length
-        ? query<PendingRow>(pendingSql(
+        ? runPending(
             `AND owner_type='Hiring Manager'
              AND position(lower(trim($1)) IN lower(coalesce(responsible_person,''))) > 0
-             AND COALESCE(a.role_id, pa.role_id) = ANY($2::text[])`), [myName, hm_roles.map(r => r.id)])
+             AND COALESCE(a.role_id, pa.role_id) = ANY($2::text[])`, [myName, hm_roles.map(r => r.id)])
         : Promise.resolve([] as PendingRow[]),
     ]);
     rows = [...own, ...hm];
@@ -886,7 +908,7 @@ router.get('/pending', async (req: Request, res: Response) => {
       ownerFilter = `AND owner_type='Hiring Manager' AND position(lower(trim($1)) IN lower(coalesce(responsible_person,''))) > 0`;
       params.push(req.user!.name);
     }
-    rows = await query<PendingRow>(pendingSql(ownerFilter), params);
+    rows = await runPending(ownerFilter, params);
   }
 
   // NON_ACTIONABLE_ALERT_TYPES (role-aging/comp-change notices) have no

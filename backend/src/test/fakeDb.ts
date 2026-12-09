@@ -15,6 +15,8 @@
 // A reply is a list of rows. `query` returns it, `queryOne` returns its first row (or null), and a statement issued on a
 // transaction client returns it as { rows, rowCount }. A statement nothing was programmed for answers with no rows.
 
+import { RESTRICTED_ROLES_SQL } from '../utils/roleAccess.js';
+
 export interface RecordedCall {
   /** Which entry point the code used. */
   via: 'query' | 'queryOne' | 'client' | 'pool';
@@ -36,6 +38,7 @@ interface Handler {
 
 const collapse = (sql: string) => String(sql).replace(/\s+/g, ' ').trim();
 const ACCESS_SQL = 'SELECT is_active, persona FROM users WHERE id=$1';
+const RESTRICTED_SQL = collapse(RESTRICTED_ROLES_SQL);
 const WRITE_RE = /^(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/i;
 
 export class FakeDb {
@@ -50,6 +53,9 @@ export class FakeDb {
     this.accessLookups = 0;
     this.userAccess.clear();
     this.userPersona.clear();
+    this.restrictedLookups = 0;
+    this.restrictedRoles = [];
+    this.restrictedFails = false;
     this.tx = { started: 0, committed: 0, rolledBack: 0 };
   }
 
@@ -89,6 +95,21 @@ export class FakeDb {
   private userPersona = new Map<string, unknown>();
   setUserPersona(userId: string, persona: unknown): this { this.userPersona.set(userId, persona); return this; }
 
+  /**
+   * What authenticate()'s restricted-roles lookup (services/roleAccess.ts, utils/roleAccess.ts RESTRICTED_ROLES_SQL) sees: by
+   * default NO role is restricted, so every route test behaves as before restricted roles existed. Like the access lookup it is
+   * answered BEFORE the call log and the programmed replies (never in `calls`, never consuming a `whenOnce`). A test that restricts
+   * a role sets `[{ id: 'R0023', allowed: ['<user id>'] }]` (user ids as text; `allowed: []` = nobody) — and, because the service
+   * caches the answer for 5 s per module graph, should use `setRestrictedRoles()` from src/test/restrictedRoles.ts, which also
+   * invalidates that cache (this class cannot import the service: it would import the mocked database module back).
+   */
+  restrictedLookups = 0;
+  private restrictedRoles: Array<{ id: string; allowed: string[] }> = [];
+  private restrictedFails = false;
+  setRestrictedRoles(roles: Array<{ id: string; allowed: string[] }>): this { this.restrictedRoles = roles.map(r => ({ id: r.id, allowed: [...r.allowed] })); return this; }
+  /** Make the restricted-roles lookup fail like a database error (authenticate() must then answer 503 'Could not verify role access'). */
+  failRestrictedLookup(fail = true): this { this.restrictedFails = fail; return this; }
+
   private async run(via: RecordedCall['via'], text: string, params: unknown[] | undefined, inTransaction: boolean): Promise<Rows> {
     const sql = collapse(text);
     const bound = params ?? [];
@@ -100,6 +121,11 @@ export class FakeDb {
       return this.userPersona.has(String(bound[0]))
         ? [{ is_active: state === 'active', persona: this.userPersona.get(String(bound[0])) }]
         : [{ is_active: state === 'active' }];
+    }
+    if (sql === RESTRICTED_SQL) {
+      this.restrictedLookups++;
+      if (this.restrictedFails) throw new Error('simulated database failure');
+      return this.restrictedRoles.map(r => ({ id: r.id, allowed: [...r.allowed] }));
     }
     this.calls.push({ via, sql, params: bound, inTransaction });
     for (let i = this.handlers.length - 1; i >= 0; i--) {

@@ -12,6 +12,7 @@ import { resolveModel, temperatureParams } from '../config/anthropicModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'node:crypto';
 import { query, queryOne } from '../db/index.js';
+import { notRestrictedSql } from '../utils/roleAccess.js';
 import { SOURCING_CHANNELS } from '../utils/sourcingConfig.js';
 import { EXCEPTION_LABELS } from '../utils/sourcingTimeline.js';
 import { istDate } from '../utils/workingDays.js';
@@ -112,6 +113,11 @@ export function hashFacts(f: AdviceFacts): string {
   return createHash('sha256').update(JSON.stringify(stable)).digest('hex').slice(0, 32);
 }
 
+/**
+ * `reactivation_pool` counts Hold-for-Future candidates on OTHER roles. Applications on a restricted role are never counted, whoever is
+ * asking: the advice is cached once per plan and shown to every HR-tier user, so a count that included them would carry the restricted
+ * role's pipeline into another role's advice (the facts hash and the AI prompt included).
+ */
 export async function loadPipelineFacts(roleId: string): Promise<PipelineFacts> {
   const [p, pool] = await Promise.all([
     queryOne<Record<string, string>>(
@@ -130,7 +136,8 @@ export async function loadPipelineFacts(roleId: string): Promise<PipelineFacts> 
     queryOne<{ n: string }>(
       `SELECT count(DISTINCT a.candidate_id) AS n FROM applications a
         WHERE a.status = 'Hold for Future' AND a.role_id <> $1
-          AND NOT EXISTS (SELECT 1 FROM applications b WHERE b.candidate_id = a.candidate_id AND b.role_id = $1)`, [roleId]),
+          AND NOT EXISTS (SELECT 1 FROM applications b WHERE b.candidate_id = a.candidate_id AND b.role_id = $1)
+          AND EXISTS (SELECT 1 FROM roles rx WHERE rx.id = a.role_id AND ${notRestrictedSql('rx')})`, [roleId]),
   ]);
   const n = (k: string) => Number(p?.[k] ?? 0);
   return {

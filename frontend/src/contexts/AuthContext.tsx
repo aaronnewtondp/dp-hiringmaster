@@ -1,6 +1,8 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { AuthUser, Persona } from '../types/index.ts';
 import { authApi } from '../services/api.ts';
+import { clearPersistedUiState } from '../utils/sessionReset.ts';
 
 interface AuthContextType {
   user:             AuthUser | null;
@@ -37,6 +39,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user,    setUser]    = useState<AuthUser | null>(null);
   const [token,   setToken]   = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // The provider's query cache, when there is one (the page tests mount AuthProvider without it: useQueryClient would throw there)
+  const queryClient = useContext(QueryClientContext);
 
   useEffect(() => {
     const storedToken = localStorage.getItem('hms_token');
@@ -54,7 +58,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ── shared session setup ───────────────────────────────────────────────────
+  // Everything remembered in this tab belongs to the previous person (or to nobody): their cached API answers (a restricted role's detail, the role
+  // dropdown) and the filters kept in sessionStorage. Wiped on sign-in AND sign-out, so neither direction can hand data across people.
+  function resetTabState() {
+    queryClient?.clear();
+    clearPersistedUiState();
+  }
+
   function applySession(t: string, u: AuthUser) {
+    resetTabState();
     setToken(t);
     setUser(u);
     localStorage.setItem('hms_token', t);
@@ -74,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    resetTabState();
     setToken(null);
     setUser(null);
     localStorage.removeItem('hms_token');

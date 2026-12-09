@@ -184,6 +184,13 @@ describe('Archived Pipeline — every filter sends its parameter and starts agai
   // Each case first loads page two (offset 50), then changes the filter: the next request must be offset 0.
   const afterLoadMore = async () => { paged(); await showFirstPage(); fireEvent.click(loadMore()); await screen.findByText('Test Person P50'); };
 
+  it('a remembered Role filter that the dropdown does not offer (a restricted role this person may not see) is dropped', async () => {
+    sessionStorage.setItem('hms:talentpool.roleIds', JSON.stringify(['R9002', 'R0023']));
+    paged(); await showFirstPage();
+    await waitFor(() => expect(sessionStorage.getItem('hms:talentpool.roleIds')).toBe('["R9002"]'));
+    await waitFor(() => expect(lastRequest()).toEqual({ ...HOLD, role_id: ['R9002'] }));
+  });
+
   it.each([
     ['Tag', () => fireEvent.change(screen.getByPlaceholderText('Tag'), { target: { value: 'strong' } }), { tag: 'strong' }],
     ['Industry', () => fireEvent.change(screen.getByPlaceholderText('Industry'), { target: { value: 'Water' } }), { industry: 'Water' }],

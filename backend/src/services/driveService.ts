@@ -62,9 +62,33 @@ export interface UploadedFile {
   webViewLink: string;
 }
 
+export interface UploadJdOptions {
+  /**
+   * Restricted-role JD (roles.is_restricted): the file is shared with exactly these people (a per-user `reader` permission each) and
+   * NEVER with the digitalpaani.com domain. A defined array that holds no usable address is refused BEFORE anything is uploaded
+   * (a file nobody can open is useless, and "fall back to the domain" would publish it). Left undefined, the upload behaves exactly as
+   * it always did (domain-wide reader).
+   */
+  restrictedEmails?: readonly string[];
+}
+
+/** Trim, lower-case and de-duplicate the addresses a restricted file is shared with; anything that is not an address is dropped. */
+export function normalizeRestrictedEmails(emails: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of emails) {
+    const e = String(raw ?? '').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && !out.includes(e)) out.push(e);
+  }
+  return out;
+}
+
 // Uploads a generated PDF into folderId and restricts sharing to the
 // digitalpaani.com domain — consistent with the org's existing
 // @digitalpaani.com-only access model, rather than "anyone with the link."
+// With `options.restrictedEmails` (a restricted role's JD) it is shared with
+// those people ONLY and the domain-wide permission is never created; if any
+// of those grants fails the new file is deleted (best effort) and the error
+// is thrown, so a half-shared file is never left behind.
 // Throws on failure — callers (the JD-generation trigger) already wrap this
 // in a try/catch and skip writing the role's *_drive_link columns on error,
 // so a failed upload naturally allows a retry on the next role edit.
@@ -80,8 +104,14 @@ export interface UploadedFile {
 export async function uploadJdPdf(
   buffer: Buffer,
   filename: string,
-  folderId: string
+  folderId: string,
+  options?: UploadJdOptions
 ): Promise<UploadedFile> {
+  const restricted = options?.restrictedEmails !== undefined ? normalizeRestrictedEmails(options.restrictedEmails) : null;
+  if (restricted !== null && restricted.length === 0) {
+    throw new Error(`[Drive] Refusing to upload restricted file ${filename}: no valid address to share it with`);
+  }
+
   const drive = getDriveWriteClient();
 
   const res = await drive.files.create({
@@ -103,11 +133,28 @@ export async function uploadJdPdf(
     throw new Error(`[Drive] Upload of ${filename} did not return a file ID`);
   }
 
-  await drive.permissions.create({
-    fileId,
-    requestBody: { type: 'domain', domain: 'digitalpaani.com', role: 'reader' },
-    supportsAllDrives: true,
-  });
+  if (restricted !== null) {
+    try {
+      for (const emailAddress of restricted) {
+        await drive.permissions.create({
+          fileId,
+          requestBody: { type: 'user', emailAddress, role: 'reader' },
+          sendNotificationEmail: false,
+          supportsAllDrives: true,
+        });
+      }
+    } catch (err) {
+      try { await drive.files.delete({ fileId, supportsAllDrives: true }); }
+      catch (delErr) { console.error(`[Drive] Could not remove ${fileId} after a failed share:`, (delErr as Error).message); }
+      throw err;
+    }
+  } else {
+    await drive.permissions.create({
+      fileId,
+      requestBody: { type: 'domain', domain: 'digitalpaani.com', role: 'reader' },
+      supportsAllDrives: true,
+    });
+  }
 
   return {
     fileId,

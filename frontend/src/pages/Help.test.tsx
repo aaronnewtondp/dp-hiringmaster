@@ -590,6 +590,29 @@ describe('Help — access answers that were wrong, stale or misleading', () => {
   });
 });
 
+describe('Help — restricted roles', () => {
+  beforeEach(() => answers({ data: { enabled: false } }));
+
+  it('explains who sees a restricted role, what everyone else gets, that persona does not help, and who manages the list', () => {
+    mount();
+    const t = answerTo('What is a restricted role?');
+    expect(t).toMatch(/can be opened only by the people on its access list/);
+    expect(t).toMatch(/being HR\/Admin, Leadership, Super Admin or even the Hiring Manager named on the role does not grant access/);
+    expect(t).toMatch(/answers "not found", exactly as for an id that does not exist/);
+    expect(t).toMatch(/A candidate who applied only to a restricted role is not visible at all/);
+    expect(t).toMatch(/left out of every e-mail and digest/);
+    expect(t).toMatch(/set in the database, not on any screen/);
+  });
+
+  it('the persona answer no longer promises "every role" and points at the restricted-role exception', () => {
+    mount();
+    const t = answerTo('What can each role/persona do?');
+    expect(t).toMatch(/for every role, except a restricted role they are not on the access list of/);
+    expect(t).toMatch(/restricted roles aside/);
+    expect(t).toMatch(/the Super Admin sees a restricted role only when named on its access list/);
+  });
+});
+
 describe('Help — questions added after the October 2026 audit', () => {
   beforeEach(() => answers({ data: { enabled: false } }));
 

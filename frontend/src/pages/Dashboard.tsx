@@ -11,6 +11,7 @@ import InfoTooltip from '../components/shared/InfoTooltip.tsx';
 import KpiCard from '../components/shared/KpiCard.tsx';
 import SourcingExecution from '../components/sourcing/SourcingExecution.tsx';
 import { usePersistedState } from '../hooks/usePersistedState.ts';
+import { usePruneRoleIds } from '../hooks/usePruneRoleIds.ts';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   AGING_THRESHOLDS_TEXT, AGE_COLUMN_INFO, DASHBOARD_REFRESH_MINUTES, DASHBOARD_REFRESH_MS, NO_MOVEMENT_DAYS, SLA_ASSIGNMENT_DEADLINE_HOURS,
@@ -76,6 +77,7 @@ export default function Dashboard() {
   });
   const modeOptions = filterOptionsData?.data?.recruitment_modes || [];
   const roleOptions = (filterOptionsData?.data?.roles || []).map(r => ({ value: r.id, label: r.title }));
+  usePruneRoleIds(roleIds, setRoleIds, filterOptionsData ? roleOptions : undefined);
 
   const filterParams: Record<string, string[]> = {};
   if (departments.length)      filterParams.department = departments;

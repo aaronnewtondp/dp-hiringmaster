@@ -7,15 +7,22 @@
 //     excluded_reason and an exception's resolution_path / snooze_until / blocker_due still come through (left that way on
 //     purpose). Every persona can already read GET /roles/:id, so a plan payload must not widen what a Hiring Manager sees.
 //   * Prospect-level data (P4) is never served from here to anyone but HR-tier.
+//   * Restricted roles (roles.is_restricted, utils/roleAccess.ts): the plan of a restricted role is fully functional for the people on
+//     its allow-list and does not exist for anyone else — persona never grants it. Every by-id route below resolves the id to its role
+//     and answers the SAME 404 a nonexistent id gets (never 403/401) BEFORE any write or side effect; the workspace and the queue
+//     filter in SQL, so no list, count or "plans waiting" number carries it.
 import { Router, Request, Response, NextFunction } from 'express';
 import { query, queryOne } from '../db/index.js';
 import { authenticate, isHRTier, requireHR } from '../middleware/auth.js';
+import { assertRoleVisible, hiddenFragment, hiddenRoleIdsOf, hiddenRolesSql } from '../utils/roleAccess.js';
+import { loadRestrictedRoles, RoleAccessUnavailableError } from '../services/roleAccess.js';
 import { isNamedHiringManager } from '../utils/hiringManagers.js';
 import { isSourcingEnabled, OPEN_ROLE_STATUSES } from '../utils/sourcingConfig.js';
 import { loadSettings, saveSettings } from '../services/sourcingSettings.js';
 import {
   activatePlan, closeChannel, completeCommitment, effectiveTarget, ensureDraftPlansForOpenRoles, getPlanRowById, getPlanView, listPeople, redactForHiringManager,
-  reopenChannel, reopenCommitment, resolveException, setChannelState, skipCommitment, SourcingError, updateChannelSettings, updatePlan,
+  reopenChannel, reopenCommitment, resolveException, roleIdOfCommitment, roleIdOfException, roleIdOfPlan, setChannelState, skipCommitment, SourcingError,
+  updateChannelSettings, updatePlan,
 } from '../services/sourcingPlans.js';
 import { getAdvice } from '../services/sourcingAdvisor.js';
 import { getWorkspace } from '../services/sourcingWorkspace.js';
@@ -37,11 +44,31 @@ function disabled(req: Request, res: Response, next: NextFunction) {
 
 function fail(res: Response, err: unknown, what: string) {
   if (err instanceof SourcingError) { res.status(err.status).json({ error: err.message }); return; }
+  if (err instanceof RoleAccessUnavailableError) { res.status(503).json({ error: err.message }); return; }
   console.error(`[Sourcing] ${what} failed:`, err);
   res.status(500).json({ error: `${what} failed` });
 }
 
 const idParam = (v: unknown): string | null => (typeof v === 'string' && /^\d{1,18}$/.test(v) ? v : null);
+
+/**
+ * Restricted-role guard for a by-id route: resolve the id to its role and, when the caller may not see that role, answer exactly what a
+ * nonexistent id answers here (the same message the service gives, status 404). Returns true when the handler must stop. A caller with
+ * nothing hidden never pays a query; an id that resolves to no role answers the same 404 as a hidden one (see below).
+ */
+async function hiddenById(req: Request, res: Response, resolve: (id: string) => Promise<string | null>, id: string, message: string): Promise<boolean> {
+  const hidden = hiddenRoleIdsOf(req);
+  if (!hidden.length) return false;
+  const roleId = await resolve(id);
+  // A caller with hidden roles gets the 404 for an id that resolves to no role too: the service validates the body BEFORE it looks the
+  // id up, so letting an unknown id fall through would answer 400 (a bad body) where a hidden one answers 404 and tell them apart.
+  if (roleId !== null && !hidden.includes(roleId)) return false;
+  res.status(404).json({ error: message });
+  return true;
+}
+const hiddenPlan = (req: Request, res: Response, planId: string) => hiddenById(req, res, roleIdOfPlan, planId, 'Plan not found');
+const hiddenCommitment = (req: Request, res: Response, id: string) => hiddenById(req, res, roleIdOfCommitment, id, 'Commitment not found');
+const hiddenException = (req: Request, res: Response, id: string) => hiddenById(req, res, roleIdOfException, id, 'Exception not found');
 
 /** Is this user a Hiring Manager of the role? Compares users.name (what an admin keeps in roles.hiring_manager_name). */
 async function isHiringManagerOf(userId: string, hiringManagerField: string | null): Promise<boolean> {
@@ -89,7 +116,7 @@ router.get('/workspace', disabled, async (req: Request, res: Response) => {
     if (!hr && req.user!.persona !== 'hiring_manager') { res.status(403).json({ error: 'Not available' }); return; }
     if (hr) await ensureDraftPlansForOpenRoles();
     await maybeRunSourcingCheck();
-    res.json({ enabled: true, read_only: !hr, ...(await getWorkspace({ userId: req.user!.userId, hr })) });
+    res.json({ enabled: true, read_only: !hr, ...(await getWorkspace({ userId: req.user!.userId, hr }, new Date(), hiddenRoleIdsOf(req))) });
   } catch (err) { fail(res, err, 'Loading the sourcing workspace'); }
 });
 
@@ -97,6 +124,7 @@ router.get('/workspace', disabled, async (req: Request, res: Response) => {
 router.get('/plans/:roleId', disabled, async (req: Request, res: Response) => {
   try {
     const roleId = String(req.params.roleId);
+    if (!assertRoleVisible(req, res, roleId)) return;   // a restricted role answers exactly what a missing one does, before anything is read or seeded
     const role = await queryOne<{ id: string; status: string; hiring_manager_name: string | null }>(
       'SELECT id, status, hiring_manager_name FROM roles WHERE id = $1', [roleId]);
     if (!role) { res.status(404).json({ error: 'Role not found' }); return; }
@@ -118,6 +146,8 @@ router.get('/plans/:roleId', disabled, async (req: Request, res: Response) => {
 // one (at most once a minute). Always answers: if the model is unavailable the steps come from rules and say so.
 router.get('/plans/:roleId/advice', disabled, requireHR, async (req: Request, res: Response) => {
   try {
+    // A hidden role answers what a missing one does here (advice: null), not a 404: this route has never 404ed for an unknown role.
+    if (hiddenRoleIdsOf(req).includes(String(req.params.roleId))) { res.json({ enabled: true, advice: null }); return; }
     const result = await getAdvice(String(req.params.roleId), { refresh: req.query.refresh === '1' || req.query.refresh === 'true' });
     res.json({ enabled: true, advice: result });
   } catch (err) { fail(res, err, 'Writing the next steps'); }
@@ -129,6 +159,7 @@ router.post('/plans/:planId/activate', disabled, requireHR, async (req: Request,
   const wq = req.body?.weekly_qualified_target;
   if (wq !== undefined && wq !== null && typeof wq !== 'number') { res.status(400).json({ error: 'The weekly qualified target must be a whole number from 1 to 500' }); return; }
   try {
+    if (await hiddenPlan(req, res, planId)) return;
     await activatePlan(planId, {
       strategy_note: typeof req.body?.strategy_note === 'string' ? req.body.strategy_note : null,
       weekly_qualified_target: typeof wq === 'number' ? wq : null,
@@ -145,6 +176,7 @@ router.patch('/plans/:planId', disabled, requireHR, async (req: Request, res: Re
   // Sourcing is owned by the HR/Admin persona as a whole; there is no per-person owner to set.
   if ('owner_user_id' in (req.body ?? {})) { res.status(400).json({ error: 'A plan has no individual owner — sourcing belongs to HR/Admin' }); return; }
   try {
+    if (await hiddenPlan(req, res, planId)) return;
     const input: { strategy_note?: string | null; weekly_qualified_target?: number | null } = {};
     if ('strategy_note' in (req.body ?? {})) input.strategy_note = typeof req.body.strategy_note === 'string' ? req.body.strategy_note : null;
     if ('weekly_qualified_target' in (req.body ?? {})) {
@@ -165,6 +197,7 @@ router.put('/plans/:planId/channel', disabled, requireHR, async (req: Request, r
   const state = req.body?.state;
   if (state !== 'planned' && state !== 'excluded') { res.status(400).json({ error: 'state must be "planned" or "excluded"' }); return; }
   try {
+    if (await hiddenPlan(req, res, planId)) return;
     await setChannelState(planId, String(req.body?.channel ?? ''), { state, excluded_reason: typeof req.body?.excluded_reason === 'string' ? req.body.excluded_reason : null }, req.user!);
     res.json({ success: true });
   } catch (err) { fail(res, err, 'Updating the channel'); }
@@ -175,6 +208,7 @@ router.post('/plans/:planId/channel/close', disabled, requireHR, async (req: Req
   const planId = idParam(req.params.planId);
   if (!planId) { res.status(400).json({ error: 'Invalid plan id' }); return; }
   try {
+    if (await hiddenPlan(req, res, planId)) return;
     await closeChannel(planId, String(req.body?.channel ?? ''), typeof req.body?.reason === 'string' ? req.body.reason : '', req.user!);
     res.json({ success: true });
   } catch (err) { fail(res, err, 'Closing the channel'); }
@@ -183,7 +217,7 @@ router.post('/plans/:planId/channel/close', disabled, requireHR, async (req: Req
 router.post('/plans/:planId/channel/reopen', disabled, requireHR, async (req: Request, res: Response) => {
   const planId = idParam(req.params.planId);
   if (!planId) { res.status(400).json({ error: 'Invalid plan id' }); return; }
-  try { await reopenChannel(planId, String(req.body?.channel ?? ''), req.user!); res.json({ success: true }); }
+  try { if (await hiddenPlan(req, res, planId)) return; await reopenChannel(planId, String(req.body?.channel ?? ''), req.user!); res.json({ success: true }); }
   catch (err) { fail(res, err, 'Reopening the channel'); }
 });
 
@@ -193,6 +227,7 @@ router.patch('/plans/:planId/channel-settings', disabled, requireHR, async (req:
   if (!planId) { res.status(400).json({ error: 'Invalid plan id' }); return; }
   const b = req.body ?? {};
   try {
+    if (await hiddenPlan(req, res, planId)) return;
     const input: { weekly_target?: number | null; posting_url?: string | null } = {};
     if ('weekly_target' in b) input.weekly_target = typeof b.weekly_target === 'number' ? b.weekly_target : null;
     if ('posting_url' in b) input.posting_url = typeof b.posting_url === 'string' ? b.posting_url : null;
@@ -207,6 +242,7 @@ router.post('/commitments/:id/complete', disabled, requireHR, async (req: Reques
   if (!id) { res.status(400).json({ error: 'Invalid commitment id' }); return; }
   const b = req.body ?? {};
   try {
+    if (await hiddenCommitment(req, res, id)) return;
     const out = await completeCommitment(id, {
       note: typeof b.note === 'string' ? b.note : null,
       url: typeof b.url === 'string' && b.url.trim() ? b.url : null,
@@ -222,14 +258,14 @@ router.post('/commitments/:id/complete', disabled, requireHR, async (req: Reques
 router.post('/commitments/:id/skip', disabled, requireHR, async (req: Request, res: Response) => {
   const id = idParam(req.params.id);
   if (!id) { res.status(400).json({ error: 'Invalid commitment id' }); return; }
-  try { await skipCommitment(id, typeof req.body?.reason === 'string' ? req.body.reason : '', req.user!); res.json({ success: true }); }
+  try { if (await hiddenCommitment(req, res, id)) return; await skipCommitment(id, typeof req.body?.reason === 'string' ? req.body.reason : '', req.user!); res.json({ success: true }); }
   catch (err) { fail(res, err, 'Skipping the commitment'); }
 });
 
 router.post('/commitments/:id/reopen', disabled, requireHR, async (req: Request, res: Response) => {
   const id = idParam(req.params.id);
   if (!id) { res.status(400).json({ error: 'Invalid commitment id' }); return; }
-  try { await reopenCommitment(id, req.user!); res.json({ success: true }); }
+  try { if (await hiddenCommitment(req, res, id)) return; await reopenCommitment(id, req.user!); res.json({ success: true }); }
   catch (err) { fail(res, err, 'Reopening the commitment'); }
 });
 
@@ -240,6 +276,16 @@ router.post('/exceptions/:id/resolve', disabled, requireHR, async (req: Request,
   const b = req.body ?? {};
   if (b.path !== 'catch_up' && b.path !== 'change_strategy' && b.path !== 'blocker') { res.status(400).json({ error: 'path must be catch_up, change_strategy or blocker' }); return; }
   try {
+    if (await hiddenException(req, res, id)) return;
+    // A blocker's owner is told about the blocker, so on a restricted role they must be on its allow-list too.
+    if (b.path === 'blocker' && typeof b.blocker_owner_user_id === 'string') {
+      const restricted = await loadRestrictedRoles();
+      if (restricted.length) {
+        const roleId = await roleIdOfException(id);
+        const role = restricted.find(r => r.id === roleId);
+        if (role && !role.allowed.map(a => a.toLowerCase()).includes(b.blocker_owner_user_id.toLowerCase())) { res.status(400).json({ error: 'The blocker owner must be an active user with access to this role' }); return; }
+      }
+    }
     await resolveException(id, {
       path: b.path, reason: typeof b.reason === 'string' ? b.reason : '',
       corrective_action: typeof b.corrective_action === 'string' ? b.corrective_action : null,
@@ -254,45 +300,50 @@ router.post('/exceptions/:id/resolve', disabled, requireHR, async (req: Request,
 
 // ── My Tasks "Sourcing" queue ──────────────────────────────────────────────────────────────────────
 // Sourcing is owned by the HR/Admin persona as a whole, so every HR-tier user sees the same queue: there is no "mine" and no per-person scope.
-router.get('/queue', disabled, requireHR, async (_req: Request, res: Response) => {
+router.get('/queue', disabled, requireHR, async (req: Request, res: Response) => {
   try {
     await maybeRunSourcingCheck();
     const settings = await loadSettings();
     const today = istDate(new Date());
     const PRI = `CASE r.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END`;
+    // Restricted roles the caller may not see are filtered in SQL (not after the fact) so no count carries them. `hide(col, idx)` is the
+    // ` AND ...` suffix for a bound text[] at $idx, or '' when nothing is hidden (then the statements are exactly what they were).
+    const hidden = hiddenRoleIdsOf(req);
+    const hide = (col: string, idx: number) => hiddenFragment(hidden, col, idx);
+    const withHidden = (params: unknown[]) => (hidden.length ? [...params, hidden] : params);
 
     const [toActivate, dueRows, exceptionRows, counts, volApps, activePlans] = await Promise.all([
       query<{ plan_id: string; role_id: string; title: string; priority: string; approval_date: string | null }>(
         `SELECT p.id::text AS plan_id, r.id AS role_id, r.title, r.priority, to_char(r.approval_date,'YYYY-MM-DD') AS approval_date
            FROM sourcing_plans p JOIN roles r ON r.id = p.role_id
-          WHERE p.status = 'draft' AND r.status = ANY($1::text[])
-          ORDER BY ${PRI}, r.approval_date NULLS LAST, r.id`, [OPEN]),
+          WHERE p.status = 'draft' AND r.status = ANY($1::text[])${hide('r.id', 2)}
+          ORDER BY ${PRI}, r.approval_date NULLS LAST, r.id`, withHidden([OPEN])),
       query<{ id: string; plan_id: string; role_id: string; title: string; priority: string; channel: string; kind: string; ctitle: string; due_at: Date }>(
         `SELECT c.id::text AS id, p.id::text AS plan_id, r.id AS role_id, r.title, r.priority, ch.channel, c.kind, c.title AS ctitle, c.due_at
            FROM sourcing_commitments c JOIN sourcing_plan_channels ch ON ch.id = c.plan_channel_id JOIN sourcing_plans p ON p.id = ch.plan_id
            JOIN roles r ON r.id = p.role_id
           WHERE c.status = 'open' AND p.status = 'active' AND ch.state <> 'excluded'
-            AND c.due_at < (($1::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')
-          ORDER BY c.due_at, ${PRI}`, [today]),
+            AND c.due_at < (($1::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')${hide('r.id', 2)}
+          ORDER BY c.due_at, ${PRI}`, withHidden([today])),
       query<{ id: string; plan_id: string; role_id: string; title: string; priority: string; channel: string; type: string; severity: number; detected_at: Date; evidence: Record<string, unknown> }>(
         `SELECT e.id::text AS id, p.id::text AS plan_id, r.id AS role_id, r.title, r.priority, e.channel, e.type, e.severity, e.detected_at, e.evidence
            FROM sourcing_exceptions e JOIN sourcing_plans p ON p.id = e.plan_id JOIN roles r ON r.id = p.role_id
-          WHERE e.status = 'open' AND NOT e.is_shadow AND p.status <> 'paused'   -- a plan on hold is set aside until the role is back
-          ORDER BY e.severity DESC, e.detected_at`),
+          WHERE e.status = 'open' AND NOT e.is_shadow AND p.status <> 'paused'${hide('r.id', 1)}   -- a plan on hold is set aside until the role is back
+          ORDER BY e.severity DESC, e.detected_at`, withHidden([])),
       queryOne<{ snoozed: string; blocked: string; active_plans: string }>(
         `SELECT count(*) FILTER (WHERE e.status = 'snoozed' AND NOT e.is_shadow) AS snoozed,
                 count(*) FILTER (WHERE e.status = 'blocked' AND NOT e.is_shadow) AS blocked,
-                (SELECT count(*) FROM sourcing_plans p2 WHERE p2.status = 'active') AS active_plans
-           FROM sourcing_exceptions e`),
+                (SELECT count(*) FROM sourcing_plans p2 WHERE p2.status = 'active'${hide('p2.role_id', 1)}) AS active_plans
+           FROM sourcing_exceptions e${hidden.length ? ` WHERE ${hiddenRolesSql('(SELECT p3.role_id FROM sourcing_plans p3 WHERE p3.id = e.plan_id)', 1)}` : ''}`, withHidden([])),
       query<{ role_id: string; shortlisted_at: Date | null; scored_at: Date | null }>(
         `SELECT a.role_id, ${QUALIFIED_TIMESTAMPS_SQL} FROM applications a
           WHERE a.role_id IN (SELECT p.role_id FROM sourcing_plans p JOIN roles r ON r.id = p.role_id
-                               WHERE p.status = 'active' AND (r.priority IN ('P0','P1') OR p.weekly_qualified_target IS NOT NULL))
+                               WHERE p.status = 'active' AND (r.priority IN ('P0','P1') OR p.weekly_qualified_target IS NOT NULL)${hide('r.id', 2)})
             AND (a.score_computed_at >= $1 OR a.last_updated >= $1 OR a.application_date >= $1)`,
-        [new Date(Date.now() - 21 * 86400000)]),
+        withHidden([new Date(Date.now() - 21 * 86400000)])),
       query<{ role_id: string; title: string; priority: string; target: number | null }>(
         `SELECT r.id AS role_id, r.title, r.priority, p.weekly_qualified_target AS target FROM sourcing_plans p JOIN roles r ON r.id = p.role_id
-          WHERE p.status = 'active' AND (r.priority IN ('P0','P1') OR p.weekly_qualified_target IS NOT NULL) ORDER BY ${PRI}, r.id`),
+          WHERE p.status = 'active' AND (r.priority IN ('P0','P1') OR p.weekly_qualified_target IS NOT NULL)${hide('r.id', 1)} ORDER BY ${PRI}, r.id`, withHidden([])),
     ]);
 
     const byRole = new Map<string, QualifiedInput[]>();

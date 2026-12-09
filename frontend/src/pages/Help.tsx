@@ -96,7 +96,7 @@ const GROUPS: Array<{ title: string; gated?: 'sourcing'; sections: Section[] }> 
         question: 'What is Active Candidates, and what are "Unmatched Candidates"?',
         answer: (
           <>
-            <p>Active Candidates lists applications across every role — except Rejected and Withdrawn ones, which live in Archived Pipeline (they never show here, even if you pick them in the Status filter) — the 100 highest-scoring applications first (highest ResumeIQ score at the top). There is no next page, so use the search box (name, email or role) and the filters (Stage, Status, Department, Location, Recruitment Mode, Priority, Role, Gender and SLA breached only) to reach the others; they look beyond the 100 shown. In-budget only just narrows the 100 already on screen. Fit is the ResumeIQ average out of 100 — the same score as Average Score in Ready for review, ten times larger (a Fit of 74 is an Average Score of 7.4). Company / Industry is a merged column ("company /
+            <p>Active Candidates lists applications across every role you can see — except Rejected and Withdrawn ones, which live in Archived Pipeline (they never show here, even if you pick them in the Status filter) — the 100 highest-scoring applications first (highest ResumeIQ score at the top). There is no next page, so use the search box (name, email or role) and the filters (Stage, Status, Department, Location, Recruitment Mode, Priority, Role, Gender and SLA breached only) to reach the others; they look beyond the 100 shown. In-budget only just narrows the 100 already on screen. Fit is the ResumeIQ average out of 100 — the same score as Average Score in Ready for review, ten times larger (a Fit of 74 is an Average Score of 7.4). Company / Industry is a merged column ("company /
             industry", both from the candidate's own profile); Application Date shows how many
             days ago the candidate applied. The Last Updated column shows a one-line subtext of
             what actually happened most recently (a stage change, a score, an email sent) — not
@@ -771,7 +771,8 @@ const GROUPS: Array<{ title: string; gated?: 'sourcing'; sections: Section[] }> 
             assignment, is open to everyone).</p>
             <ul className="list-disc pl-5 legacy-space-y-1.5">
               <li><strong>HR/Admin</strong> — full visibility and control across roles, candidates,
-              approvals, screening, and compensation data for every role.</li>
+              approvals, screening, and compensation data for every role, except a <em>restricted role</em>{' '}
+              they are not on the access list of (see "What is a restricted role?" below).</li>
               <li><strong>Hiring Manager</strong> — views roles, candidates and applications company-wide
               with compensation hidden, <em>except</em> on the specific role(s) they're named on, where they
               also see the compensation of that role's candidates and applications (current and expected CTC).
@@ -784,10 +785,32 @@ const GROUPS: Array<{ title: string; gated?: 'sourcing'; sections: Section[] }> 
               locked to their own role(s) — this can't be changed. A role can have more than one
               Hiring Manager: HR lists them all in the role's Hiring Manager field, separated by
               commas, and each one gets all of the above for that role. Write each name as First Last: a comma always separates two people, so "Gosain, Amit" is read as two names and nobody would get access. Each name is matched against the person's HMS user name — whole name, ignoring case — so "Amit" does not match "Amit Gosain"; saving the role warns about any name that matches no user.</li>
-              <li><strong>Leadership</strong> — sees and can do everything HR/Admin can (their permissions are deliberately identical, and HR/Admin approve roles too). The differences are in My Tasks: Ready for review shows Founder-flagged candidates plus any role they are the named Hiring Manager of (it can't be widened), and there is no Sourcing box, so Leadership works sourcing plans from the Sourcing page and the Dashboard. While the Sourcing module is switched on, Leadership and the Super Admin — but not HR/Admin — may also change its thresholds and e-mail settings; there is no screen for this yet, so ask whoever maintains HMS.</li>
+              <li><strong>Leadership</strong> — sees and can do everything HR/Admin can, restricted roles aside (their permissions are deliberately identical, and HR/Admin approve roles too). The differences are in My Tasks: Ready for review shows Founder-flagged candidates plus any role they are the named Hiring Manager of (it can't be widened), and there is no Sourcing box, so Leadership works sourcing plans from the Sourcing page and the Dashboard. While the Sourcing module is switched on, Leadership and the Super Admin — but not HR/Admin — may also change its thresholds and e-mail settings; there is no screen for this yet, so ask whoever maintains HMS.</li>
               <li><strong>Super Admin</strong> — everything HR/Admin and Leadership have, plus User Management
-              (adding, editing and deactivating accounts). Held by exactly one person.</li>
+              (adding, editing and deactivating accounts). Held by exactly one person. Like everyone else, the Super Admin sees a restricted role only when named on its access list.</li>
             </ul>
+          </>
+        ),
+      },
+      {
+        id: 'restricted-roles',
+        question: 'What is a restricted role?',
+        answer: (
+          <>
+            <p>A few roles are too sensitive for the usual "HR sees every role" rule. A <strong>restricted role</strong> can be opened
+            only by the people on its access list; being HR/Admin, Leadership, Super Admin or even the Hiring Manager named on the role does
+            not grant access. For everyone else the role simply is not there:</p>
+            <ul className="list-disc pl-5 mt-2 legacy-space-y-1.5">
+              <li>It does not appear in Roles, in any Role filter, on the Dashboard (its candidates and breaches are not counted), in My Tasks, in
+              Active Candidates, Ready for review, Archived Pipeline, the Sourcing page or the Agencies totals, and searching for its title finds nothing.</li>
+              <li>A direct link to it (its page, a candidate's application to it, an interview or a sourcing plan) answers "not found", exactly as for an id that does not exist.</li>
+              <li>A candidate who applied <em>only</em> to a restricted role is not visible at all. A candidate who also applied elsewhere stays visible, with the restricted application, its activity and its counts left out
+              (the candidate's own profile details, such as CTC or resume link, are shared across applications and stay as they are).</li>
+              <li>It sends nothing to anyone outside the list: it is left out of every e-mail and digest, and its JD files are shared only with the people on the list, not with the whole company.</li>
+            </ul>
+            <p className="mt-2">People on the list see and do everything exactly as for any other role (their own persona's rules still apply), and their totals include it;
+            a <em>Restricted</em> tag next to the title reminds them. The list is kept by the person who maintains HMS (it is set in the database, not on any screen), so
+            to be added or removed ask them. If the role says "not found" and you believe you should see it, that is the reason.</p>
           </>
         ),
       },

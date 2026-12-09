@@ -271,6 +271,15 @@ describe('Dashboard — a Hiring Manager is locked to their own role', () => {
     });
   }
 
+  it('a leftover role the dropdown does not offer (a restricted role this person may not see) is dropped and never stays an invisible filter', async () => {
+    h.persona = 'hr_recruiter';
+    sessionStorage.setItem('hms:dashboard.roleIds', JSON.stringify(['R9002', 'R0023']));
+    mount();
+    await ready();
+    await waitFor(() => expect(dashboardGet).toHaveBeenLastCalledWith({ role_id: ['R9002'] }));
+    await waitFor(() => expect(sessionStorage.getItem('hms:dashboard.roleIds')).toBe('["R9002"]'));
+  });
+
   it('anyone else\'s leftover role selection IS sent, and counts as a filter', async () => {
     h.persona = 'hr_recruiter';
     sessionStorage.setItem('hms:dashboard.roleIds', JSON.stringify(['R9002']));

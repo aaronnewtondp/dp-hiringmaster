@@ -343,7 +343,81 @@ doesn't require re-threading every call site again), `stripRestrictedFields()`
 `offer_ctc_fixed`, `offer_ctc_variable`, `hr_comp_alignment` from anyone
 outside HR-tier), the Founder Review flag route, and the recruiter-screening-
 status route. **`leadership` sees everything `hr_recruiter` sees** — there is
-no field or route either is blocked from that the other isn't.
+no field or route either is blocked from that the other isn't. *(One exception to "HR-tier sees every role": a **restricted role**,
+below. Persona never grants access to one; only the allow-list does.)*
+
+**Restricted roles (2026-12; first case: R0023 "VP - B2B Sales", allow-list Aaron Newton, Mansi Jain, Ria Sontakke, Garima).** A role with
+`roles.is_restricted = true`, and everything tied to it, is visible ONLY to the users listed in `role_access(role_id, user_id)`. It is a hard
+AND-gate on top of everything above: `isHRTier`, `super_admin`, `leadership` and the named Hiring Manager (`canSeeCompForRole`) do **not** open it;
+a person not on the list (Super Admin included) gets exactly what a stranger gets. People on the list keep their own persona's rules and see the role
+in their totals like any other role. **"No one else" holds only through the HMS API** (see "Limits" at the end of this block).
+- **Managed by SQL only in v1**, like `portfolio_review_kind`: no route, body field or form sets `is_restricted` or the list. `POST /roles`,
+  `PATCH /roles/:id` (`allowedFields`) and `POST /roles/ingest` ignore them (pinned by a regression test: sending them is a no-op). The list is keyed on
+  `users.id`, never on name or e-mail (token name and e-mail go stale). A restricted role with an empty list is visible to nobody (fail-safe); the data
+  step refuses an empty list and expects every listed user to be `is_active`. `roles.hiring_manager_name` of a restricted role must be empty or name only
+  listed people, otherwise Hiring-Manager queue rows address someone who can no longer open the role. A restricted role's JD files are shared only
+  with the listed people's e-mails (never the domain-wide reader permission; `restrictedEmails` option on the Drive upload helper, neutral file name
+  without the role title), its sourcing stays fully working for the listed people but is hidden on every read for everyone else, and it is excluded from
+  every e-mail and digest (`NOT r.is_restricted` in the system-context queries).
+- **Enforcement is server-side, computed once per request.** `authenticate()` (`middleware/auth.ts`) sets `req.hiddenRoleIds: string[]` — the restricted
+  roles the caller is NOT listed on — from `services/roleAccess.ts` `loadRestrictedRoles()`: ONE global query (`RESTRICTED_ROLES_SQL`, in
+  `utils/roleAccess.ts`), cached 5 s per instance with in-flight de-duplication and an epoch bump on invalidation (`invalidateRoleAccess()`, the
+  `invalidateUserAccess` pattern; a load that started before an invalidation is never cached). **Another warm serverless instance can therefore show a
+  newly restricted role for up to 5 s: wait it out (or redeploy) before creating the role's data.** A failed lookup **fails closed**: 503
+  `{error:'Could not verify role access'}` (never cached, `req.user` cleared). An inactive account is still 401 before the lookup, and a smoke
+  account (read-only, `.invalid`) gets EVERY restricted role hidden. A route without `authenticate` has no `req.user` either, so the helpers treat an
+  undefined `req.hiddenRoleIds` as "nothing hidden" (fail-open ONLY for tests that stub `authenticate`).
+- **A hidden thing answers the SAME 404 body as a nonexistent id** (`sendNotFound`, `NOT_FOUND_ERROR`: `Role not found`, `Application not found`,
+  `Candidate not found`, `Round not found`, `Not found`): never 403 (ids are sequential, so 403 would confirm the id exists) and never 401 (the
+  frontend interceptor signs the user out on a 401). The check runs BEFORE any `isHRTier` check, write or side effect (e-mail, Drive, Anthropic, queue,
+  `pending_actions`). Lists, counts, aggregates and pagination totals filter in SQL so no count side-channel exists.
+- **Helpers** (`utils/roleAccess.ts`, pure; the `namedHiringManagerSql` pattern): `hiddenRoleIdsOf(req)`, `canViewRole(req, id)`,
+  `assertRoleVisible(req, res, id, kind)` (sends the 404 and returns false: `if (!assertRoleVisible(...)) return;`), and NULL-safe SQL fragments that
+  take the array as ONE `text[]` parameter — `hiddenRolesSql(col, n)` = `COALESCE(col::text,'') <> ALL($n::text[])` (the COALESCE is mandatory: a NULL
+  role id makes `<> ALL` NULL and the row vanishes or leaks), `hiddenFragment`, `visiblePendingActionSql`, `visibleActivitySql`, `visibleCandidateSql`;
+  `notRestrictedSql('r')` = `NOT COALESCE(r.is_restricted,false)` for system context with no user (e-mails, crons). With nothing hidden the clause is
+  omitted, so the unfiltered SQL is byte-for-byte what it was. `utils/roleFilters.ts` carries `hiddenRoleIds` in `RoleFilterParams` (never read from the
+  query string; a non-empty set counts as an active filter so `roleIdsSubquery` does not skip it) and `applyRoleVisibility(filters, user, hidden)`
+  replaces `applyHiringManagerRoleLock` (which still works and delegates): it ANDs the hidden ids against a Hiring Manager's own-roles lock.
+  **`pending_actions` rows can have no `role_id`** (the 'Schedule interview' and 'Founder Review' writers, some `slaChecker.ts` writers), so their
+  predicate is `COALESCE(a.role_id, pa.role_id, '')` joined through the application.
+- **Shared candidates.** A candidate whose ONLY applications are on a restricted role is invisible to everyone not on the list (no list row, search hit,
+  detail, activity, edit-log, duplicate-e-mail answer, Archived Pipeline row or count). A candidate with other applications stays visible, with the
+  restricted applications, their activity, rounds and counts stripped; a candidate with no application stays visible, with the Unmatched-Role text and
+  `suggested_role` scrubbed. **Accepted residual:** candidate-level profile fields are shared (a restricted-role form submission fills null fields such
+  as resume link, CTC, company, notice, tags, and nothing records which application wrote what).
+- **Frontend (defence in depth only; the API is the enforcement).** `AuthContext` calls `queryClient.clear()` and removes every `sessionStorage` key
+  starting with `hms:` on sign-in AND sign-out (`utils/sessionReset.ts`): the react-query keys (`['role', id]`, `['candidate', id]`,
+  `['roles','filter-options']`, `['dashboard', …]`) are not user-scoped, so without it the next person on a tab was served the previous person's cached
+  restricted data. `usePruneRoleIds` drops a remembered Role filter (Candidates, Dashboard, Archived Pipeline) that the filter-options dropdown does not
+  offer. A 404 on a role or candidate is the page's ordinary "Role not found" / "Candidate not found". The API returns `is_restricted` (on `r.*`) only
+  to people who may see the role, and `RestrictedBadge` ("Restricted", `components/shared/Badges.tsx`) shows beside the title on the role page and
+  in the Roles list. Help has a "What is a restricted role?" entry and the persona answers carry the exception.
+- **Tests that restrict a role** use `src/test/restrictedRoles.ts` (`setRestrictedRoles` / `clearRestrictedRoles`): they program `fakeDb` and also drop the
+  5 s cache, which would otherwise leak a restriction into the next test. `fakeDb` and `src/test/accessLookup.ts` answer the restricted-roles lookup
+  by default with an empty set (never recorded, never consuming a programmed reply), so a hand-written db mock must answer it too
+  (`isAuthLookup` / `authLookupRows`). `routes.authMatrix.test.ts` and `routes.roleVisibility.test.ts` classify every route: a new route fails until its
+  gate and its role-visibility class are written down.
+- **Schema** (`schema.sql`, "Restricted roles (2026-12)", re-runnable like the rest): `roles.is_restricted BOOLEAN NOT NULL DEFAULT false`, partial index
+  `idx_roles_restricted`, and `role_access(role_id, user_id, granted_by, created_at)` (PK `(role_id, user_id)`, cascading foreign keys, index
+  `idx_role_access_user`, RLS on, like the `sourcing_*` tables). `db/16-schema-replay` pins the table count (37) and the re-apply.
+- **Deploy order — schema BEFORE code, code BEFORE data, data BEFORE any test application.** (1) Aaron approves every production write. (2) Apply the
+  schema block to Supabase, then local Docker, then `schema.sql`; it is inert (default false, empty table). **The backend must land AFTER the column
+  exists**: `authenticate()` reads `roles.is_restricted` on every request and would answer 503 to all of them otherwise. (3) Deploy the backend, then the
+  frontend (separate Vercel projects) and verify read-only (`GET /api/auth/me`, the production smoke suite, dashboard totals unchanged). (4) In ONE
+  transaction set `is_restricted = true`, insert the four `role_access` rows (resolved from active `users` by e-mail; the transaction raises unless it
+  inserted exactly four) and one `role_edit_log` row (`field_name` `access`); wait out the 5 s cache or redeploy; verify as each listed user and as every
+  other persona (404 or absent everywhere). (5) ONLY THEN create R0023's first application: ResumeIQ scores synchronously at creation and a
+  `pending_actions` row appears, so doing it earlier opens a window where every HR-tier user could see the candidate. Settle the Drive and Form decisions
+  first (a form submission or an Approve-triggered JD would otherwise create a domain-readable file). **Rollback:** `UPDATE roles SET is_restricted=false
+  WHERE id='R0023'` (back to persona-only visibility within 5 s), or `DELETE FROM role_access WHERE role_id='R0023'` (fail-safe: nobody sees it); code
+  rollback is Vercel Instant Rollback, but rolling code back while the role is still flagged makes it visible to all HR-tier users again, so clear the
+  data first. Drop the table and column only after the code is rolled back.
+- **Limits — what code cannot restrict.** Production Supabase has RLS off and `anon` privileges on the 17 pre-existing tables (known and accepted,
+  2026-10-19): anyone holding the public Supabase key, or Supabase/Postgres owner access, can still read the role's rows. Holders of
+  `ROLE_INGEST_SECRET` still see ids and counts across roles (the secret-only ingest/backfill routes carry no user). Google Drive/Forms/Sheets are
+  outside HMS: if the role is a dropdown option on the shared Job Application Form its title is public to anyone with the form link, and the resume upload
+  folder's sharing is controlled in Google; a JD generated before the role was restricted keeps its domain permission until revoked by hand.
 
 **Google sign-in checks (2026-11-15).** `POST /api/auth/google` requires the ID token's `email_verified === true` and `hd === 'digitalpaani.com'` on top of the e-mail suffix, and refuses (403) a different Google `sub` for a user already linked to one (`users.google_id`; to re-link a person who really has a new Google account, an admin sets it to NULL by SQL). A consumer Gmail account has no `hd`, so it cannot sign in even if it lists a company address.
 
@@ -2305,6 +2379,7 @@ A row scored late keeps `application_date` and `score_computed_at` = the time it
 | Schema (permanent record) | `backend/src/db/schema.sql` |
 | Role ingestion from Forms | `backend/src/routes/roleIngest.ts` |
 | SLA/aging logic | `backend/src/jobs/slaChecker.ts` (called from `dashboard.ts`) |
+| Restricted roles (who may see a role) | `backend/src/utils/roleAccess.ts` (SQL fragments, 404 helpers), `backend/src/services/roleAccess.ts` (cached lookup), `backend/src/middleware/auth.ts` (`req.hiddenRoleIds`), `backend/src/utils/roleFilters.ts` (`applyRoleVisibility`); the "Restricted roles" block in the Access control model above |
 | Sourcing plans / exceptions | `backend/src/services/sourcingPlans.ts`, `backend/src/jobs/sourcingChecker.ts`, `backend/src/routes/sourcing.ts` (spec: `docs/SourcingModule_PRD_v2.md`; go-live + rollback: `docs/SourcingModule_Runbook.md`, `docs/SourcingModule_Rollback.sql`) |
 | Portfolio review — which kind a role gets | `backend/src/services/portfolio/profiles.ts` (`reviewProfileFor`; `roles.portfolio_review_kind` + `portfolio_analysis_enabled`, both set by SQL) |
 | Marketing work-sample review (R019) — links, outcomes | `backend/src/services/portfolio/answerLinks.ts` (screening answer → links), `run.marketing.ts` (the outcome table), `enqueue.ts` (`prepareMarketingReview`), `scoring.ts` (the fold) |

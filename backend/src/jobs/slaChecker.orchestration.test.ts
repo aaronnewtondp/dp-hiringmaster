@@ -126,7 +126,8 @@ describe('sendDailyDigest', () => {
 
   it('reads only unresolved actions', async () => {
     await sendDailyDigest();
-    expect(norm(h.query.mock.calls[0][0])).toContain('FROM pending_actions WHERE resolved=false');
+    // (the statement also leaves out a restricted role's rows: pinned in slaChecker.restricted.test.ts)
+    expect(norm(h.query.mock.calls[0][0])).toContain('FROM pending_actions pa LEFT JOIN applications a ON a.id = pa.application_id LEFT JOIN roles r ON r.id = COALESCE(a.role_id, pa.role_id) WHERE pa.resolved=false');
   });
 
   it('sends one message to HR_EMAIL from SMTP_USER with the total and the date in the subject', async () => {

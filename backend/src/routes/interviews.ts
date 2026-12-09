@@ -7,6 +7,8 @@ import { sendAssignmentEmail } from '../services/gmailService.js';
 import { FEEDBACK_DUE_ACTION_TYPES, NOT_SCHEDULED_ACTION_TYPES, STAGE_SLA_ACTION_TYPES } from '../jobs/slaChecker.js';
 import { STAGE_ORDER } from '../types/index.js';
 import { getSlaHours } from './applications.js';
+import { assertRoleVisible, hiddenRoleIdsOf } from '../utils/roleAccess.js';
+import { loadRestrictedRoles, RoleAccessUnavailableError } from '../services/roleAccess.js';
 
 const router = Router();
 router.use(authenticate);
@@ -16,10 +18,21 @@ router.get('/', async (req: Request, res: Response) => {
   const { application_id } = req.query;
   if (!application_id) { res.status(400).json({ error: 'application_id required' }); return; }
 
-  const rounds = await query<InterviewRound>(
-    'SELECT * FROM interview_rounds WHERE application_id=$1 ORDER BY round_number',
-    [application_id]
-  );
+  // An application on a role the caller may not see answers exactly like an application that does not exist: no rounds. (This
+  // route has never 404'd for an unknown id, so the hidden answer is the same empty list, decided by the same single statement.)
+  const hidden = hiddenRoleIdsOf(req);
+  const rounds = hidden.length
+    ? await query<InterviewRound>(
+        `SELECT * FROM interview_rounds
+         WHERE application_id=$1
+           AND NOT EXISTS (SELECT 1 FROM applications ha WHERE ha.id = interview_rounds.application_id AND COALESCE(ha.role_id, '') = ANY($2::text[]))
+         ORDER BY round_number`,
+        [application_id, hidden]
+      )
+    : await query<InterviewRound>(
+        'SELECT * FROM interview_rounds WHERE application_id=$1 ORDER BY round_number',
+        [application_id]
+      );
   res.json({ rounds });
 });
 
@@ -32,6 +45,55 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // logic exists exactly once. Never throws; always resolves to a status the
 // caller can surface, same graceful-degradation contract as Calendar sync.
 const NO_EMAIL_MESSAGE = 'Candidate has no email on file.';
+
+// ─── Restricted roles (roles.is_restricted / role_access) ────────────────────────────────────────────────────────────────
+/** The role an application is on (null: no such application, or none set). */
+async function roleIdOfApplication(applicationId: string): Promise<string | null> {
+  const row = await queryOne<{ role_id: string | null }>('SELECT role_id FROM applications WHERE id=$1', [applicationId]);
+  return row?.role_id ?? null;
+}
+
+/**
+ * A by-round route: the round's application's role must be one the caller may see, else the SAME 404 as an unknown round, before
+ * any write or side effect and before any persona rule (so a 403 can never confirm the round exists). Persona, and the
+ * "feedback is open to any persona on a round with no interviewers listed" rule, never lift it: only the allow-list does.
+ * Costs a query only for a caller who has hidden roles at all.
+ */
+async function roundVisibleToCaller(req: Request, res: Response, applicationId: string): Promise<boolean> {
+  if (!hiddenRoleIdsOf(req).length) return true;
+  return assertRoleVisible(req, res, await roleIdOfApplication(applicationId), 'round');
+}
+
+/**
+ * For a RESTRICTED role, every interviewer and every cc must be an active person on its allow-list: a Calendar invite or an
+ * assignment e-mail names the role and the candidate, so sending one to anyone else would hand them what the restriction hides.
+ * Called only by a caller who may already see the role (the 404 guard runs first). Sends the response and returns { ok: false }
+ * when a recipient is off the list or the lookup fails (503, fail closed); `restricted` tells the caller the role is restricted
+ * (the shared hr@ inbox is then not added to a Calendar invite). Not restricted: { ok: true, restricted: false }, nothing queried.
+ */
+async function checkRestrictedRecipients(res: Response, roleId: string | null, emails: string[]): Promise<{ ok: boolean; restricted: boolean }> {
+  if (!roleId) return { ok: true, restricted: false };
+  try {
+    const role = (await loadRestrictedRoles()).find(r => r.id === roleId);
+    if (!role) return { ok: true, restricted: false };
+    const allowedEmails = new Set<string>();
+    if (role.allowed.length) {
+      const rows = await query<{ email: string | null }>(
+        'SELECT lower(email) AS email FROM users WHERE id = ANY($1::uuid[]) AND is_active = true', [role.allowed]
+      );
+      for (const r of rows) if (r.email) allowedEmails.add(r.email.trim().toLowerCase());
+    }
+    const off = emails.find(e => !allowedEmails.has(e.trim().toLowerCase()));
+    if (off !== undefined) {
+      res.status(400).json({ error: `"${off}" is not on the access list for this role, so it cannot be invited or copied.` });
+      return { ok: false, restricted: true };
+    }
+    return { ok: true, restricted: true };
+  } catch (err) {
+    if (err instanceof RoleAccessUnavailableError) { res.status(503).json({ error: 'Could not verify role access' }); return { ok: false, restricted: true }; }
+    throw err;
+  }
+}
 
 async function attemptAssignmentEmail(
   round: InterviewRound,
@@ -169,6 +231,14 @@ router.post('/', requireHR, async (req: Request, res: Response) => {
     [application_id]
   );
   if (!app) { res.status(404).json({ error: 'Application not found' }); return; }
+  // A hidden role answers exactly like an unknown application, before the round is written and before any Calendar/Gmail call.
+  if (!assertRoleVisible(req, res, app.role_id, 'application')) return;
+  // A restricted role: only people on its allow-list may be invited or copied (checked before anything is written or sent).
+  const recipients = await checkRestrictedRecipients(
+    res, app.role_id,
+    [...(Array.isArray(interviewer_emails) ? interviewer_emails : []), ...(round_type === 'Assignment' && Array.isArray(cc) ? cc : [])]
+  );
+  if (!recipients.ok) return;
 
   const round = await transaction(async (client) => {
     const r = await client.query(
@@ -247,7 +317,9 @@ router.post('/', requireHR, async (req: Request, res: Response) => {
     const attendees = [...new Set([
       ...round.interviewer_emails!,
       ...(app.candidate_email ? [app.candidate_email] : []),
-      'hr@digitalpaani.com',
+      // The shared HR inbox is always copied on an interview invite — except for a restricted role, whose invite names the role and
+      // the candidate: that mailbox is not on its allow-list.
+      ...(recipients.restricted ? [] : ['hr@digitalpaani.com']),
     ])];
     try {
       const event = await createInterviewCalendarEvent({
@@ -327,6 +399,9 @@ router.patch('/:id/feedback', async (req: Request, res: Response) => {
     'SELECT * FROM interview_rounds WHERE id=$1', [req.params.id]
   );
   if (!round) { res.status(404).json({ error: 'Round not found' }); return; }
+  // A round of a hidden role is a round that does not exist — before the persona rule below, which (open to any persona on a
+  // round with nobody listed) would otherwise let a non-allowed user write to it, and before its 403 could confirm it exists.
+  if (!(await roundVisibleToCaller(req, res, round.application_id))) return;
 
   // HR-tier can submit feedback for any round (e.g. relaying scores given
   // verbally by someone else). Everyone else is restricted to rounds they're
@@ -567,6 +642,11 @@ router.post('/:id/assignment-send', requireHR, async (req: Request, res: Respons
     'SELECT * FROM interview_rounds WHERE id=$1', [req.params.id]
   );
   if (!round) { res.status(404).json({ error: 'Round not found' }); return; }
+  // Hidden role: same 404 as an unknown round, before the Assignment check, the e-mail or any write. A restricted role: the cc must
+  // be on its allow-list.
+  const sendRoleId = await roleIdOfApplication(round.application_id);
+  if (!assertRoleVisible(req, res, sendRoleId, 'round')) return;
+  if (!(await checkRestrictedRecipients(res, sendRoleId, Array.isArray(cc) ? cc : [])).ok) return;
   if (round.round_type !== 'Assignment') {
     res.status(400).json({ error: 'This round is not configured as an Assignment round' });
     return;
@@ -604,6 +684,7 @@ router.post('/:id/assignment-submit', requireHR, async (req: Request, res: Respo
 
   const round = await queryOne<InterviewRound>('SELECT * FROM interview_rounds WHERE id=$1', [req.params.id]);
   if (!round) { res.status(404).json({ error: 'Round not found' }); return; }
+  if (!(await roundVisibleToCaller(req, res, round.application_id))) return;     // hidden role = unknown round, before any write
   if (round.round_type !== 'Assignment') {
     res.status(400).json({ error: 'This round is not configured as an Assignment round' });
     return;

@@ -6,7 +6,13 @@
 // Called from the daily cron (Vercel Hobby = one run a day). To make a retried or manually re-run cron harmless, each kind
 // is CLAIMED for the day before anything is sent (an atomic upsert in sourcing_settings): at most one send per day per kind.
 // A claimed day whose send then fails is not retried — a missed digest beats a duplicated one.
+//
+// RESTRICTED ROLES (roles.is_restricted): neither mail ever mentions one. A digest goes to every HR/Admin user (or the configured recipient list) and
+// a restricted role is visible only to its allow-list, so there is no recipient it could be written for: every statement below joins to its role and
+// leaves restricted roles out (`notRestrictedSql`) — the exception lists, the due list, and every total (plans, on-time share, overdue, provisional),
+// including the ones that used to have no roles join at all. Allowed people see the role's sourcing work in HMS itself (My Tasks, the Sourcing page).
 import { query } from '../db/index.js';
+import { notRestrictedSql } from '../utils/roleAccess.js';
 import { sendAssignmentEmail } from './gmailService.js';
 import { loadSettings } from './sourcingSettings.js';
 import { buildHrDigest, buildWeeklySummary, DigestDue, DigestException } from '../utils/sourcingDigest.js';
@@ -50,7 +56,7 @@ async function liveExceptions(): Promise<ExceptionRow[]> {
     `SELECT r.id AS role_id, r.title, r.priority,
             e.channel, e.type, e.evidence, e.detected_at
        FROM sourcing_exceptions e JOIN sourcing_plans p ON p.id = e.plan_id JOIN roles r ON r.id = p.role_id
-      WHERE e.status = 'open' AND NOT e.is_shadow AND r.status = ANY($1::text[])
+      WHERE e.status = 'open' AND NOT e.is_shadow AND r.status = ANY($1::text[]) AND ${notRestrictedSql('r')}
       ORDER BY e.severity DESC, e.detected_at`, [OPEN]);
 }
 
@@ -62,7 +68,7 @@ async function sendHrDigest(now: Date, today: string, baseUrl: string | undefine
          FROM sourcing_commitments c JOIN sourcing_plan_channels ch ON ch.id = c.plan_channel_id
          JOIN sourcing_plans p ON p.id = ch.plan_id JOIN roles r ON r.id = p.role_id
         WHERE c.status = 'open' AND p.status = 'active' AND ch.state <> 'excluded'
-          AND r.status = ANY($1::text[])
+          AND r.status = ANY($1::text[]) AND ${notRestrictedSql('r')}
           AND c.due_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')`, [OPEN, today]),
     query<{ email: string }>(`SELECT email FROM users WHERE is_active = true AND persona IN ('hr_recruiter','super_admin') ORDER BY email`),
   ]);
@@ -84,16 +90,19 @@ async function sendWeekly(now: Date, today: string, baseUrl: string | undefined,
   const [exceptions, counts, onTime, overdue, provisional] = await Promise.all([
     liveExceptions(),
     query<{ status: string; n: string }>(
-      `SELECT p.status, count(*) AS n FROM sourcing_plans p JOIN roles r ON r.id = p.role_id WHERE r.status = ANY($1::text[]) GROUP BY p.status`, [OPEN]),
+      `SELECT p.status, count(*) AS n FROM sourcing_plans p JOIN roles r ON r.id = p.role_id WHERE r.status = ANY($1::text[]) AND ${notRestrictedSql('r')} GROUP BY p.status`, [OPEN]),
     query<{ done: string; on_time: string }>(
       `SELECT count(*) AS done, count(*) FILTER (WHERE l.done_at <= l.was_due_at) AS on_time FROM sourcing_commitment_log l
-        WHERE l.done_at >= NOW() - INTERVAL '14 days' AND COALESCE(l.note,'') <> 'Already running at plan activation'`),
+         JOIN sourcing_commitments c ON c.id = l.commitment_id JOIN sourcing_plan_channels ch ON ch.id = c.plan_channel_id
+         JOIN sourcing_plans p ON p.id = ch.plan_id JOIN roles r ON r.id = p.role_id
+        WHERE l.done_at >= NOW() - INTERVAL '14 days' AND COALESCE(l.note,'') <> 'Already running at plan activation' AND ${notRestrictedSql('r')}`),
     query<{ n: string }>(
       `SELECT count(*) AS n FROM sourcing_commitments c JOIN sourcing_plan_channels ch ON ch.id = c.plan_channel_id JOIN sourcing_plans p ON p.id = ch.plan_id
-        WHERE c.status = 'open' AND c.due_at < NOW() AND p.status = 'active' AND ch.state <> 'excluded'`),
+         JOIN roles r ON r.id = p.role_id
+        WHERE c.status = 'open' AND c.due_at < NOW() AND p.status = 'active' AND ch.state <> 'excluded' AND ${notRestrictedSql('r')}`),
     query<{ n: string }>(
       `SELECT count(*) AS n FROM sourcing_exceptions e JOIN sourcing_plans p ON p.id = e.plan_id JOIN roles r ON r.id = p.role_id
-        WHERE e.status = 'open' AND e.is_shadow AND r.status = ANY($1::text[])`, [OPEN]),
+        WHERE e.status = 'open' AND e.is_shadow AND r.status = ANY($1::text[]) AND ${notRestrictedSql('r')}`, [OPEN]),
   ]);
   const n = (st: string) => Number(counts.find(c => c.status === st)?.n ?? 0);
   const done = Number(onTime[0]?.done ?? 0);

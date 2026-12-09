@@ -1,8 +1,13 @@
 // The company directory (Spec Screen 6): ONE shared list of target companies, used by every plan (a plan picks companies from it; it never keeps
 // its own copy). One record per company however many cities or lists it is in. "People contacted", "Candidates" and "Last contacted" are
 // computed here from outreach uploads and candidate records — nobody types them.
+//
+// Restricted roles (roles.is_restricted): the directory itself is shared, but everything derived from ONE role — which roles target a company,
+// the outreach people / contacted / last-contacted numbers, the per-role outreach table, the candidate and hire counts — leaves out the roles the
+// caller may not see (`hidden` = req.hiddenRoleIds), in SQL, so a company's numbers carry nothing of a role the viewer cannot open.
 import { query, queryOne, transaction } from '../db/index.js';
 import { JwtPayload } from '../types/index.js';
+import { hiddenFragment, visibleCandidateSql } from '../utils/roleAccess.js';
 import { cleanProfileLink, companyKey, CompanyImportRow, mergeCompanyRows, needsRecheck, parseCompanyRows, parseCsv, RejectedRow } from '../utils/sourcingOutreach.js';
 import { SourcingError } from './sourcingPlans.js';
 
@@ -15,11 +20,13 @@ export interface CompanyRow {
 export interface CompanyFilters { q?: string; list?: string; segment?: string; size?: string; city?: string; contacted?: 'yes' | 'no'; role?: string; excluded?: boolean; recheck?: boolean; limit?: number; offset?: number }
 
 /** Candidates per company key, from the candidate table's free-text current company, normalised the same way as the directory's names. */
-async function candidateCounts(): Promise<{ all: Map<string, number>; joined: Map<string, number> }> {
+async function candidateCounts(hidden: readonly string[] = []): Promise<{ all: Map<string, number>; joined: Map<string, number> }> {
+  // A candidate whose only applications are on a hidden role is not counted at all, and a hire on a hidden role is not a hire.
   const rows = await query<{ c: string; n: string; joined: string }>(
     `SELECT lower(trim(current_company)) AS c, count(DISTINCT cand.id)::text AS n,
-            count(DISTINCT cand.id) FILTER (WHERE EXISTS (SELECT 1 FROM applications a WHERE a.candidate_id = cand.id AND a.stage = 'Joined'))::text AS joined
-       FROM candidates cand WHERE current_company IS NOT NULL AND trim(current_company) <> '' GROUP BY 1`);
+            count(DISTINCT cand.id) FILTER (WHERE EXISTS (SELECT 1 FROM applications a WHERE a.candidate_id = cand.id AND a.stage = 'Joined'${hiddenFragment(hidden, 'a.role_id', 1)}))::text AS joined
+       FROM candidates cand WHERE current_company IS NOT NULL AND trim(current_company) <> ''${hidden.length ? ` AND ${visibleCandidateSql('cand', 1)}` : ''} GROUP BY 1`,
+    ...(hidden.length ? [[[...hidden]]] : []));
   const all = new Map<string, number>(); const joined = new Map<string, number>();
   for (const r of rows) {
     const k = companyKey(r.c); if (!k) continue;
@@ -28,16 +35,21 @@ async function candidateCounts(): Promise<{ all: Map<string, number>; joined: Ma
   return { all, joined };
 }
 
-const SELECT_BASE = `
+/** `hp` = the placeholder of the bound hidden-roles text[] ('$3'), or null when the caller has nothing hidden (then this is exactly the old statement). */
+const selectBase = (hp: string | null) => {
+  const plan = hp ? ` AND COALESCE(p.role_id::text, '') <> ALL(${hp}::text[])` : '';
+  const out = hp ? ` AND COALESCE(o.role_id::text, '') <> ALL(${hp}::text[])` : '';
+  return `
   SELECT c.id::text AS id, c.name, c.name_key, c.segment, c.size, c.cities, c.what_they_do, c.source_url, c.notes, c.excluded, c.excluded_reason, c.legacy_contacted,
          c.last_checked_at,
          COALESCE((SELECT array_agg(l.name ORDER BY l.name) FROM sourcing_company_list_members m JOIN sourcing_company_lists l ON l.id = m.list_id WHERE m.company_id = c.id), '{}') AS lists,
          COALESCE((SELECT array_agg(DISTINCT p.role_id ORDER BY p.role_id) FROM sourcing_plan_details d JOIN sourcing_plans p ON p.id = d.plan_id
-                    WHERE d.company_list_ids && ARRAY(SELECT m.list_id FROM sourcing_company_list_members m WHERE m.company_id = c.id) AND p.status IN ('draft','active','paused')), '{}') AS roles_targeting,
-         (SELECT count(*) FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL)::text AS people_contacted,
-         (SELECT count(*) FROM sourcing_outreach_people o WHERE o.company_id = c.id)::text AS people_found,
-         (SELECT to_char(max(o.last_contacted),'YYYY-MM-DD') FROM sourcing_outreach_people o WHERE o.company_id = c.id) AS last_contacted
+                    WHERE d.company_list_ids && ARRAY(SELECT m.list_id FROM sourcing_company_list_members m WHERE m.company_id = c.id) AND p.status IN ('draft','active','paused')${plan}), '{}') AS roles_targeting,
+         (SELECT count(*) FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL${out})::text AS people_contacted,
+         (SELECT count(*) FROM sourcing_outreach_people o WHERE o.company_id = c.id${out})::text AS people_found,
+         (SELECT to_char(max(o.last_contacted),'YYYY-MM-DD') FROM sourcing_outreach_people o WHERE o.company_id = c.id${out}) AS last_contacted
     FROM sourcing_companies c`;
+};
 
 type Raw = Omit<CompanyRow, 'people_contacted' | 'people_found' | 'candidates' | 'needs_recheck' | 'last_checked_at'> & { name_key: string; people_contacted: string; people_found: string; last_checked_at: Date };
 
@@ -50,8 +62,11 @@ function shape(r: Raw, cand: Map<string, number>, now: Date): CompanyRow {
   };
 }
 
-export async function listCompanies(f: CompanyFilters = {}, now: Date = new Date()): Promise<{ companies: CompanyRow[]; total: number; recheck_count: number }> {
+export async function listCompanies(f: CompanyFilters = {}, now: Date = new Date(), hidden: readonly string[] = []): Promise<{ companies: CompanyRow[]; total: number; recheck_count: number }> {
   const where: string[] = []; const vals: unknown[] = [];
+  // The hidden roles are $1 when there are any (so every statement below can refer to them by the same placeholder).
+  if (hidden.length) vals.push([...hidden]);
+  const hp = hidden.length ? '$1' : null;
   const add = (sql: string, v: unknown) => { vals.push(v); where.push(sql.replace('$$', `$${vals.length}`)); };
   where.push(f.excluded ? 'c.excluded' : 'NOT c.excluded');
   if (f.q) add(`(c.name ILIKE $$ OR c.what_they_do ILIKE $$)`, `%${f.q.replace(/[%_]/g, ' ').slice(0, 80)}%`);
@@ -59,33 +74,38 @@ export async function listCompanies(f: CompanyFilters = {}, now: Date = new Date
   if (f.size) add(`c.size ILIKE $$`, `%${f.size.slice(0, 40)}%`);
   if (f.city) add(`EXISTS (SELECT 1 FROM unnest(c.cities) ct WHERE ct ILIKE $$)`, `%${f.city.slice(0, 60)}%`);
   if (f.list) add(`EXISTS (SELECT 1 FROM sourcing_company_list_members m JOIN sourcing_company_lists l ON l.id = m.list_id WHERE m.company_id = c.id AND l.name = $$)`, f.list);
-  if (f.contacted === 'yes') where.push(`EXISTS (SELECT 1 FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL)`);
-  if (f.contacted === 'no') where.push(`NOT EXISTS (SELECT 1 FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL)`);
-  if (f.role) add(`EXISTS (SELECT 1 FROM sourcing_plan_details d JOIN sourcing_plans p ON p.id = d.plan_id WHERE p.role_id = $$ AND d.company_list_ids && ARRAY(SELECT m.list_id FROM sourcing_company_list_members m WHERE m.company_id = c.id))`, f.role);
+  const outHidden = hp ? ` AND COALESCE(o.role_id::text, '') <> ALL(${hp}::text[])` : '';
+  if (f.contacted === 'yes') where.push(`EXISTS (SELECT 1 FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL${outHidden})`);
+  if (f.contacted === 'no') where.push(`NOT EXISTS (SELECT 1 FROM sourcing_outreach_people o WHERE o.company_id = c.id AND o.first_contacted IS NOT NULL${outHidden})`);
+  // A hidden role in the Role filter matches nothing, exactly like a role that does not exist.
+  if (f.role) add(`EXISTS (SELECT 1 FROM sourcing_plan_details d JOIN sourcing_plans p ON p.id = d.plan_id WHERE p.role_id = $$${hp ? ` AND COALESCE(p.role_id::text, '') <> ALL(${hp}::text[])` : ''} AND d.company_list_ids && ARRAY(SELECT m.list_id FROM sourcing_company_list_members m WHERE m.company_id = c.id))`, f.role);
   if (f.recheck) where.push(`c.last_checked_at < NOW() - INTERVAL '183 days'`);
   const limit = Math.min(Math.max(f.limit ?? 200, 1), 500); const offset = Math.max(f.offset ?? 0, 0);
   const [rows, count, rc, cand] = await Promise.all([
-    query<Raw>(`${SELECT_BASE} WHERE ${where.join(' AND ')} ORDER BY c.name LIMIT ${limit} OFFSET ${offset}`, vals),
-    queryOne<{ n: string }>(`SELECT count(*)::text AS n FROM sourcing_companies c WHERE ${where.join(' AND ')}`, vals),
+    query<Raw>(`${selectBase(hp)} WHERE ${where.join(' AND ')} ORDER BY c.name LIMIT ${limit} OFFSET ${offset}`, vals),
+    // (the hidden-roles parameter, when there is one, is referenced here too: Postgres refuses a bound parameter no part of a statement uses)
+    queryOne<{ n: string }>(`SELECT count(*)::text AS n FROM sourcing_companies c WHERE ${where.join(' AND ')}${hp ? ` AND ${hp}::text[] IS NOT NULL` : ''}`, vals),
     queryOne<{ n: string }>(`SELECT count(*)::text AS n FROM sourcing_companies WHERE NOT excluded AND last_checked_at < NOW() - INTERVAL '183 days'`),
-    candidateCounts(),
+    candidateCounts(hidden),
   ]);
   return { companies: rows.map(r => shape(r, cand.all, now)), total: Number(count?.n ?? 0), recheck_count: Number(rc?.n ?? 0) };
 }
 
-export async function getCompany(id: string, now: Date = new Date()): Promise<(CompanyRow & {
+export async function getCompany(id: string, now: Date = new Date(), hidden: readonly string[] = []): Promise<(CompanyRow & {
   outreach_by_role: Array<{ role_id: string; people: number; contacted: number; replied: number }>; hires: number; recent_people: Array<{ job_title: string | null; role_id: string; status: string | null; outcome: string | null; last_contacted: string | null }>;
 }) | null> {
   if (!/^\d{1,18}$/.test(id)) return null;
-  const r = await queryOne<Raw>(`${SELECT_BASE} WHERE c.id = $1::bigint`, [id]);
+  const hp = hidden.length ? '$2' : null;
+  const withHidden = (p: unknown[]) => (hidden.length ? [...p, [...hidden]] : p);
+  const r = await queryOne<Raw>(`${selectBase(hp)} WHERE c.id = $1::bigint`, withHidden([id]));
   if (!r) return null;
-  const cand = await candidateCounts();
+  const cand = await candidateCounts(hidden);
   const byRole = await query<{ role_id: string; people: string; contacted: string; replied: string }>(
     `SELECT role_id, count(*)::text AS people, count(first_contacted)::text AS contacted, count(*) FILTER (WHERE replied)::text AS replied
-       FROM sourcing_outreach_people WHERE company_id = $1::bigint GROUP BY role_id ORDER BY role_id`, [id]);
+       FROM sourcing_outreach_people WHERE company_id = $1::bigint${hiddenFragment(hidden, 'role_id', 2)} GROUP BY role_id ORDER BY role_id`, withHidden([id]));
   // Names of the people are NOT listed (profile links stay in the recruiter's sheet): only role, title, status and outcome.
   const recent = await query<{ job_title: string | null; role_id: string; status: string | null; outcome: string | null; last_contacted: string | null }>(
-    `SELECT job_title, role_id, status, outcome, to_char(last_contacted,'YYYY-MM-DD') AS last_contacted FROM sourcing_outreach_people WHERE company_id = $1::bigint ORDER BY last_contacted DESC NULLS LAST, id DESC LIMIT 25`, [id]);
+    `SELECT job_title, role_id, status, outcome, to_char(last_contacted,'YYYY-MM-DD') AS last_contacted FROM sourcing_outreach_people WHERE company_id = $1::bigint${hiddenFragment(hidden, 'role_id', 2)} ORDER BY last_contacted DESC NULLS LAST, id DESC LIMIT 25`, withHidden([id]));
   return {
     ...shape(r, cand.all, now), hires: cand.joined.get(r.name_key) ?? 0,
     outreach_by_role: byRole.map(b => ({ role_id: b.role_id, people: Number(b.people), contacted: Number(b.contacted), replied: Number(b.replied) })), recent_people: recent,

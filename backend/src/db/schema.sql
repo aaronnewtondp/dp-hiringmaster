@@ -1394,3 +1394,21 @@ DROP TRIGGER IF EXISTS sourcing_templates_updated_at ON sourcing_templates;
 CREATE TRIGGER sourcing_templates_updated_at BEFORE UPDATE ON sourcing_templates FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 DROP TRIGGER IF EXISTS sourcing_companies_updated_at ON sourcing_companies;
 CREATE TRIGGER sourcing_companies_updated_at BEFORE UPDATE ON sourcing_companies FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+-- ─── Restricted roles (2026-12) ──────────────────────────────────────────────────────────────────────────────────────
+-- A restricted role (and everything tied to it) is visible ONLY to the users listed in role_access: persona never grants
+-- access to it (HR, Leadership, Super Admin and a named Hiring Manager included). Enforced server-side (middleware/auth.ts
+-- computes req.hiddenRoleIds from these two objects). The flag and the list are set by SQL only: no API accepts them.
+-- Additive and inert: every role defaults to false and the table starts empty. A restricted role with an empty list is
+-- visible to nobody (fail-safe). Keys are users.id, never name or e-mail (those go stale).
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS is_restricted BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_roles_restricted ON roles(id) WHERE is_restricted;
+CREATE TABLE IF NOT EXISTS role_access (
+  role_id    TEXT        NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  user_id    UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  granted_by UUID        REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (role_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_role_access_user ON role_access(user_id);
+ALTER TABLE role_access ENABLE ROW LEVEL SECURITY;

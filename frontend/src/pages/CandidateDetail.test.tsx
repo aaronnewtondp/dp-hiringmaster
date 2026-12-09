@@ -102,6 +102,14 @@ describe('Candidate page — loading and what it asks for', () => {
     expect(await screen.findByText('Candidate not found')).toBeInTheDocument();
   });
 
+  it('a candidate the person may not see answers 404 like a missing one, and the page is the normal "Candidate not found" (no name, no applications)', async () => {
+    h.get.mockRejectedValue(Object.assign(new Error('Request failed with status code 404'), { response: { status: 404, data: { error: 'Candidate not found' } } }));
+    mount();
+    expect(await screen.findByText('Candidate not found')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+    expect(screen.queryByText('No applications')).not.toBeInTheDocument();
+  });
+
   it('asks for the candidate and activity by id, and the interview rounds and reference checks of EACH application', async () => {
     await show([application('A9001'), application('A9002', { role_id: 'R9002', role_title: 'Test Role Beta' })]);
     expect(h.get).toHaveBeenCalledWith('C9001');
