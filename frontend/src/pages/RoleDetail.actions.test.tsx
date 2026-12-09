@@ -886,6 +886,34 @@ describe('RoleDetail — loading and not found', () => {
   });
 });
 
+describe('RoleDetail — restricted roles', () => {
+  it('shows the Restricted badge in the header when the server says the role is restricted', async () => {
+    serverRole = role({ is_restricted: true });
+    rolesGet.mockImplementation(async () => ({ data: { role: serverRole } }));
+    mount();
+    await pageReady();
+    expect(screen.getByTestId('restricted-badge')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: TITLE }).parentElement).toContainElement(screen.getByTestId('restricted-badge'));
+  });
+
+  it('shows no badge for an ordinary role (is_restricted absent or false)', async () => {
+    serverRole = role({ is_restricted: false });
+    rolesGet.mockImplementation(async () => ({ data: { role: serverRole } }));
+    mount();
+    await pageReady();
+    expect(screen.queryByTestId('restricted-badge')).toBeNull();
+  });
+
+  it('a role the person may not see answers 404 {"error":"Role not found"} and the page is the normal not-found page: no title, no badge, no actions, no redirect', async () => {
+    rolesGet.mockImplementation(async () => { throw Object.assign(new Error('Request failed with status code 404'), { response: { status: 404, data: { error: 'Role not found' } } }); });
+    mount();
+    expect(await screen.findByText('Role not found')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(screen.queryByTestId('restricted-badge')).toBeNull();
+    expect(button('Change status')).toBeNull();
+  });
+});
+
 describe('RoleDetail — header, pipeline and activity', () => {
   it('the header names the role with its priority and status, and counts the active candidates', async () => {
     pipeline.mockResolvedValue({ data: { pipeline: { 'Interview Round 1': [app('A9001'), app('A9002')] }, total: 2 } });

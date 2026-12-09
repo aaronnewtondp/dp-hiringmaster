@@ -3,6 +3,7 @@
 // Spec: docs/SourcingPlanDetailing_Spec.md. Ownership stays the HR/Admin persona: "owner" fields here are LABELS, never a user id.
 import { query, queryOne, transaction } from '../db/index.js';
 import { JwtPayload } from '../types/index.js';
+import { hiddenFragment } from '../utils/roleAccess.js';
 import { OPEN_ROLE_STATUSES, SOURCING_CHANNELS } from '../utils/sourcingConfig.js';
 import {
   mapWorkbookChannel, parseRowStatus, parseTrackedAs, RESOLUTION_REASONS, roundTarget, DetailThresholds, DEFAULT_DETAIL_THRESHOLDS, mergeDetailThresholds,
@@ -336,12 +337,15 @@ export interface UploadResult {
   unlisted_companies: number;
 }
 
-export async function uploadOutreach(csv: string, filename: string | null, user: JwtPayload, now: Date = new Date()): Promise<UploadResult> {
+export async function uploadOutreach(csv: string, filename: string | null, user: JwtPayload, now: Date = new Date(), hiddenRoleIds: readonly string[] = []): Promise<UploadResult> {
   if (typeof csv !== 'string' || !csv.trim()) throw new SourcingError(400, 'The file is empty');
   if (csv.length > 1_500_000) throw new SourcingError(400, 'The file is too large (1.5 MB at most)');
   const today = istDate(now);
   const table = parseCsv(csv);
-  const valid = await query<{ role_id: string }>(`SELECT role_id FROM sourcing_plans WHERE status IN ('draft','active','paused')`);
+  // The roles a sheet may name: plans the caller can see. A restricted role they may not see is rejected exactly like an unknown id.
+  const valid = await query<{ role_id: string }>(
+    `SELECT role_id FROM sourcing_plans WHERE status IN ('draft','active','paused')${hiddenFragment(hiddenRoleIds, 'role_id', 1)}`,
+    ...(hiddenRoleIds.length ? [[[...hiddenRoleIds]]] : []));
   const { rows, rejected, fatal } = validateOutreachRows(table, new Set(valid.map(v => v.role_id)), today);
   if (fatal) throw new SourcingError(400, fatal);
   if (rows.length === 0) throw new SourcingError(400, `No usable rows — ${rejected.slice(0, 3).map(r => `row ${r.row}: ${r.reason}`).join('; ') || 'nothing to import'}`);
@@ -401,10 +405,10 @@ export async function uploadOutreach(csv: string, filename: string | null, user:
 // ─── Reminders (the recruiter's "what is coming up") ────────────────────────────────────────────────
 export interface Reminder { kind: 'checkin' | 'outreach_upload' | 'untagged' | 'plan'; role_id: string; title: string; due: string | null; overdue: boolean; detail: string }
 
-export async function getReminders(now: Date = new Date()): Promise<Reminder[]> {
+export async function getReminders(now: Date = new Date(), hiddenRoleIds: readonly string[] = []): Promise<Reminder[]> {
   const today = istDate(now);
   const t = await loadDetailThresholds();
-  const facts = await loadDetailFacts({ now, statuses: ['active'] });
+  const facts = await loadDetailFacts({ now, statuses: ['active'], ...(hiddenRoleIds.length ? { excludeRoleIds: hiddenRoleIds } : {}) });
   const friday = lastFridayOnOrBefore(today);
   const nextFriday = addCalendarDays(friday, friday >= today ? 0 : 7);
   const out: Reminder[] = [];
@@ -423,8 +427,10 @@ export async function getReminders(now: Date = new Date()): Promise<Reminder[]> 
     const untagged = cohortOf(f).filter(a => !a.sub_source || a.sub_source === 'untagged_default').length;
     if (untagged > 0) out.push({ kind: 'untagged', role_id: f.role_id, title: `${untagged} candidate${untagged === 1 ? '' : 's'} on ${f.role_id} ha${untagged === 1 ? 's' : 've'} no source`, due: null, overdue: false, detail: 'Choose a source so the channel numbers can be trusted' });
   }
+  // The drafts list is capped (20) AFTER the filter, so a hidden role neither appears nor pushes a visible one out.
   const drafts = await query<{ role_id: string; title: string }>(
-    `SELECT p.role_id, r.title FROM sourcing_plans p JOIN roles r ON r.id = p.role_id WHERE p.status = 'draft' AND r.status = ANY($1::text[]) ORDER BY p.role_id LIMIT 20`, [OPEN]);
+    `SELECT p.role_id, r.title FROM sourcing_plans p JOIN roles r ON r.id = p.role_id WHERE p.status = 'draft' AND r.status = ANY($1::text[])${hiddenFragment(hiddenRoleIds, 'p.role_id', 2)} ORDER BY p.role_id LIMIT 20`,
+    hiddenRoleIds.length ? [OPEN, [...hiddenRoleIds]] : [OPEN]);
   for (const d of drafts) out.push({ kind: 'plan', role_id: d.role_id, title: `Review and activate the plan for ${d.role_id}`, due: null, overdue: false, detail: d.title });
   return out;
 }
@@ -444,14 +450,15 @@ export interface Overview {
 export const HM_INVOLVED_TYPES = ['HM_REJECTS_MOST', 'WRONG_CANDIDATES'] as const;
 export const ALERT_OWNER_LABEL: Record<string, string> = { HM_REJECTS_MOST: 'Recruiter + hiring manager', WRONG_CANDIDATES: 'Recruiter + hiring manager' };
 
-export async function getOverview(now: Date = new Date()): Promise<Overview> {
+export async function getOverview(now: Date = new Date(), hiddenRoleIds: readonly string[] = []): Promise<Overview> {
   const settings = await loadSettings();
   const t = await loadDetailThresholds();
   const today = istDate(now);
   // Active and paused plans, plus the drafts of roles that are open (a draft plan of a role that is not open is nobody's to-do).
   const roles = await query<{ plan_id: string; hiring_manager_name: string | null }>(
     `SELECT p.id::text AS plan_id, r.hiring_manager_name FROM sourcing_plans p JOIN roles r ON r.id = p.role_id
-      WHERE p.status IN ('active','paused') OR (p.status = 'draft' AND r.status = ANY($1::text[]))`, [OPEN]);
+      WHERE (p.status IN ('active','paused') OR (p.status = 'draft' AND r.status = ANY($1::text[])))${hiddenFragment(hiddenRoleIds, 'r.id', 2)}`,
+    hiddenRoleIds.length ? [OPEN, [...hiddenRoleIds]] : [OPEN]);
   const facts = roles.length ? await loadDetailFacts({ now, planIds: roles.map(r => r.plan_id) }) : [];
   const hmBy = new Map(roles.map(r => [r.plan_id, r.hiring_manager_name]));
   const alerts = await query<{ plan_id: string; type: string; is_shadow: boolean; n: string; evidence: Record<string, unknown>; channel: string }>(

@@ -50,6 +50,8 @@ const SOURCING_TABLES = [
   'sourcing_checkins', 'sourcing_companies', 'sourcing_company_list_members', 'sourcing_company_lists', 'sourcing_outreach_people',
   'sourcing_outreach_uploads', 'sourcing_plan_details', 'sourcing_plan_rows', 'sourcing_templates',
 ];
+// Restricted roles (schema block "Restricted roles (2026-12)"): the allow-list table, RLS on like the sourcing_* tables.
+const ACCESS_TABLES = ['role_access'];
 const OTHER_TABLES = [
   'activity_log', 'agencies', 'agency_edit_log', 'applications', 'assignment_repo', 'candidate_edit_log', 'candidates', 'comp_benchmarks',
   'eval_questions', 'interview_rounds', 'notification_log', 'pending_actions', 'portfolio_analyses', 'ref_checks', 'role_edit_log', 'roles', 'users',
@@ -168,13 +170,13 @@ test.describe('Schema replay: schema.sql + seed.sql on an empty database', () =>
       }
     });
 
-    test('the database has exactly the 36 tables: the 17 original ones and the 19 sourcing ones (10 + the 9 of the plan-detailing layer)', async () => {
-      expect(firstPass.tables).toEqual([...OTHER_TABLES, ...SOURCING_TABLES].sort());
+    test('the database has exactly the 37 tables: the 17 original ones, the 19 sourcing ones (10 + the 9 of the plan-detailing layer) and role_access', async () => {
+      expect(firstPass.tables).toEqual([...OTHER_TABLES, ...SOURCING_TABLES, ...ACCESS_TABLES].sort());
     });
 
     test('every sourcing_* table has row level security ON and no policy; the 17 original tables have it OFF (TODAY: known and accepted, CLAUDE.md)', async () => {
       const rls = Object.fromEntries(firstPass.rowSecurity.map(l => l.split(' rls=')).map(([t, v]) => [t, v === 'true']));
-      for (const t of SOURCING_TABLES) expect(rls[t], `${t} must have RLS on`).toBe(true);
+      for (const t of [...SOURCING_TABLES, ...ACCESS_TABLES]) expect(rls[t], `${t} must have RLS on`).toBe(true);
       for (const t of OTHER_TABLES) expect(rls[t], `${t}: RLS is off on the original tables today`).toBe(false);
       expect(firstPass.policies).toEqual([]);
     });
@@ -385,7 +387,7 @@ test.describe('Schema replay: schema.sql + seed.sql on an empty database', () =>
 
     const rowCounts = async () => {
       const counts: Record<string, number> = {};
-      for (const t of [...OTHER_TABLES, ...SOURCING_TABLES]) counts[t] = await count(t);       // one at a time: a pg client runs one query at a time
+      for (const t of [...OTHER_TABLES, ...SOURCING_TABLES, ...ACCESS_TABLES]) counts[t] = await count(t);       // one at a time: a pg client runs one query at a time
       return counts;
     };
 

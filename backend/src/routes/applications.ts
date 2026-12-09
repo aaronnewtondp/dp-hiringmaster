@@ -8,9 +8,30 @@ import { STAGE_SLA_ACTION_TYPES, getSlaHours } from '../jobs/slaChecker.js';
 import { isSeverelyOverBudget } from '../utils/budget.js';
 import { sendAssignmentEmail } from '../services/gmailService.js';
 import { joinReasons, normalizeReasons } from '../utils/rejectionReasons.js';
+import { canViewRole, hiddenFragment, hiddenRoleIdsOf, sendNotFound } from '../utils/roleAccess.js';
 
 const router = Router();
 router.use(authenticate);
+
+// Restricted roles: every `/:id...` route below resolves the application's role FIRST and answers the 404 a nonexistent id gets
+// when the caller may not see that role, before any body validation, persona gate, write or side effect (rejection e-mail,
+// scoring, queue). While the caller has hidden roles a NONEXISTENT id answers the same 404 too (a 400/403 for a missing id but a
+// 404 for a hidden one would tell the two apart). With nothing hidden the guard costs nothing and the routes are exactly as before.
+router.param('id', async (req: Request, res: Response, next, id: string) => {
+  const hidden = hiddenRoleIdsOf(req);
+  if (!hidden.length) { next(); return; }
+  try {
+    const row = await queryOne<{ role_id: string | null }>('SELECT role_id FROM applications WHERE id = $1', [id]);
+    if (!row || !canViewRole(req, row.role_id)) {
+      // founder-flag's own not-found body is 'Not found'; every other route says 'Application not found'.
+      sendNotFound(res, req.path.endsWith('/founder-flag') ? 'generic' : 'application');
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // getSlaHours lives with the SLA engine (jobs/slaChecker.ts) so the stored value and the breach thresholds share one tiering.
@@ -145,6 +166,14 @@ router.get('/', async (req: Request, res: Response) => {
   sql += roleFilterSql;
   params.push(...roleFilterParams);
   i += roleFilterParams.length;
+
+  // Restricted roles: applications on a role the caller may not see are not in the list, the count or any window of it. Appended at the
+  // top level (an AND), so it also binds the founder_flag / or_role_id union above, which is parenthesised.
+  const hiddenRoles = hiddenRoleIdsOf(req);
+  if (hiddenRoles.length) {
+    sql += hiddenFragment(hiddenRoles, 'a.role_id', i++);
+    params.push(hiddenRoles);
+  }
 
   // scored_only_exempt_stage's whole point is that an unscored row at that
   // stage must never be missing — but a plain `ai_fit_score DESC NULLS

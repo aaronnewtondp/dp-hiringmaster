@@ -92,6 +92,25 @@ export async function getPlanRowById(id: string): Promise<PlanRow | null> {
        FROM sourcing_plans p WHERE p.id = $1::bigint`, [id]);
 }
 
+// ─── Which role does an id belong to? (the restricted-role guard of routes/sourcing*.ts) ─────────────
+// Read-only and cheap; null = no such id (the caller then lets its normal "not found" answer stand, so a hidden id and a missing one
+// are indistinguishable). Callers only look when the caller has hidden roles, so the common path costs nothing.
+export async function roleIdOfPlan(planId: string): Promise<string | null> {
+  const r = await queryOne<{ role_id: string }>(`SELECT role_id FROM sourcing_plans WHERE id = $1::bigint`, [planId]);
+  return r?.role_id ?? null;
+}
+export async function roleIdOfCommitment(commitmentId: string): Promise<string | null> {
+  const r = await queryOne<{ role_id: string }>(
+    `SELECT p.role_id FROM sourcing_commitments c JOIN sourcing_plan_channels ch ON ch.id = c.plan_channel_id JOIN sourcing_plans p ON p.id = ch.plan_id
+      WHERE c.id = $1::bigint`, [commitmentId]);
+  return r?.role_id ?? null;
+}
+export async function roleIdOfException(exceptionId: string): Promise<string | null> {
+  const r = await queryOne<{ role_id: string }>(
+    `SELECT p.role_id FROM sourcing_exceptions e JOIN sourcing_plans p ON p.id = e.plan_id WHERE e.id = $1::bigint`, [exceptionId]);
+  return r?.role_id ?? null;
+}
+
 /** Weekly performance tracker of one channel. Only LinkedIn, Naukri/IIMjobs and Direct Outreach have one (`applicable`). */
 export interface ChannelTracker {
   applicable: boolean;

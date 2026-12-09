@@ -13,12 +13,38 @@ import { computeAging } from '../utils/aging.js';
 import { ALL_BREACH_ACTION_TYPES } from '../jobs/slaChecker.js';
 import { isNamedHiringManager, normalizeHiringManagerInput, splitHiringManagerNames } from '../utils/hiringManagers.js';
 import { onRoleSaved } from '../services/sourcingPlans.js';
+import { hiddenRoleIdsOf, hiddenFragment, sendNotFound } from '../utils/roleAccess.js';
 
 // The values roles.status admits (schema.sql's CHECK; roles.createStatus.test.ts fails if the two drift). Used only to word the 400 for a create body that names a status.
 export const ROLE_STATUSES: readonly string[] = ['Draft', 'Under Review', 'Approved', 'Live – Sourcing', 'On Hold', 'Closed – Filled', 'Closed – Cancelled'];
 
 const router = Router();
 router.use(authenticate);
+
+// Restricted roles (roles.is_restricted): a role the caller is not on the allow-list of answers EXACTLY what a nonexistent id answers
+// (404 'Role not found', never 403/401), on every route with an :id — read, write, JD, edit log, activity, pipeline, comp benchmark,
+// closure summary. router.param runs before the route's own middleware and before any handler code, so nothing — no write, no
+// Claude call, no Drive upload — happens for a hidden role, and a route added later with an :id is guarded without anyone
+// remembering to. authenticate() (router.use above) has already set req.hiddenRoleIds; persona is deliberately not consulted.
+// 'filter-options' never reaches this: it is registered before '/:id', so it is not read as a role id.
+//
+// "Exactly what a nonexistent id answers" includes the persona gate: on a requireHR route a non-HR caller gets 403 for ANY id, existing
+// or not, and answering 404 for a hidden one would tell them it exists. So on those routes the real requireHR runs first (403 for a
+// non-HR persona, the 404 for HR-tier). `roles.restricted.test.ts` fails if a route with requireHR is missing from this list.
+export const HR_ONLY_ID_ROUTES: ReadonlySet<string> = new Set([
+  'DELETE /:id',
+  'POST /:id/regenerate-jd',
+  'GET /:id/comp-benchmark',
+]);
+router.param('id', (req: Request, res: Response, next, id: string) => {
+  if (!hiddenRoleIdsOf(req).includes(String(id))) { next(); return; }
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  if (HR_ONLY_ID_ROUTES.has(`${method} ${req.route?.path}`)) {
+    requireHR(req, res, () => sendNotFound(res, 'role'));
+    return;
+  }
+  sendNotFound(res, 'role');
+});
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function enrichRole(role: Role) {
@@ -31,6 +57,11 @@ function enrichRole(role: Role) {
 // ─── GET /api/roles — list all roles with computed fields ─────────────────────
 router.get('/', async (req: Request, res: Response) => {
   const filters = parseRoleFilters(req.query as Record<string, unknown>);
+  // Restricted roles the caller may not see are left out of the list AND of its counts (a hidden role is not a row, so it adds nothing
+  // to any group). Set directly, not through applyRoleVisibility: that would also lock a Hiring Manager to their own roles, and the
+  // Roles page has always listed every role for them.
+  const hidden = hiddenRoleIdsOf(req);
+  if (hidden.length) filters.hiddenRoleIds = [...hidden];
   const filterFragment = buildRoleFilterSql(filters, 1);
 
   const sql = `
@@ -76,10 +107,15 @@ router.get('/', async (req: Request, res: Response) => {
 // real dropdown options — see frontend's DEPARTMENTS const).
 // Must be registered before GET /:id so "filter-options" isn't swallowed as
 // a role id.
-router.get('/filter-options', async (_req: Request, res: Response) => {
+router.get('/filter-options', async (req: Request, res: Response) => {
+  // Both queries leave out the restricted roles the caller may not see: a hidden role's title in the Role dropdown, or a
+  // Recruitment Mode that only it uses, would reveal it. (No hidden role = no clause and no parameter: the SQL is what it was.)
+  const hidden = hiddenRoleIdsOf(req);
+  const hiddenParams: unknown[] = hidden.length ? [hidden] : [];
   const [recruitmentModes, roles] = await Promise.all([
     query<{ mode: string }>(
-      `SELECT DISTINCT unnest(recruitment_mode) AS mode FROM roles WHERE recruitment_mode IS NOT NULL ORDER BY mode`
+      `SELECT DISTINCT unnest(recruitment_mode) AS mode FROM roles WHERE recruitment_mode IS NOT NULL${hiddenFragment(hidden, 'id', 1)} ORDER BY mode`,
+      hiddenParams
     ),
     // Role master filter (Dashboard + Candidates) — every role not in a
     // Closed state, so it stays current automatically as roles are created
@@ -89,7 +125,8 @@ router.get('/filter-options', async (_req: Request, res: Response) => {
     query<{ id: string; title: string; portfolio_analysis_enabled: boolean; portfolio_review_kind: string }>(
       `SELECT id, title, COALESCE(portfolio_analysis_enabled, false) AS portfolio_analysis_enabled,
               COALESCE(portfolio_review_kind, 'design_portfolio') AS portfolio_review_kind
-         FROM roles WHERE status NOT IN ('Closed – Filled','Closed – Cancelled') ORDER BY title`
+         FROM roles WHERE status NOT IN ('Closed – Filled','Closed – Cancelled')${hiddenFragment(hidden, 'id', 1)} ORDER BY title`,
+      hiddenParams
     ),
   ]);
 
@@ -248,8 +285,35 @@ router.delete('/:id', requireHR, async (req: Request, res: Response) => {
 // an immediate HTTP response doesn't have to re-SELECT it.
 type JdGenerationResult = { generated: boolean; error?: string };
 
+// The addresses a restricted role's JD files are shared with: the active users on its allow-list (role_access). Throws on a database
+// error (the caller's try/catch turns that into "not generated", so nothing is uploaded).
+async function allowListEmails(roleId: string): Promise<string[]> {
+  const rows = await query<{ email: string | null }>(
+    `SELECT u.email FROM role_access ra JOIN users u ON u.id = ra.user_id WHERE ra.role_id = $1 AND u.is_active = true ORDER BY u.email`,
+    [roleId]
+  );
+  return rows.map(r => r.email).filter((e): e is string => typeof e === 'string' && e.trim() !== '');
+}
+
 async function generateAndSaveJd(role: Role): Promise<JdGenerationResult> {
   try {
+    // A restricted role's JD files are shared with the allow-listed people ONLY (never the domain-wide reader permission every other
+    // JD gets) and carry no role title in their name or, with DRIVE_RESTRICTED_JD_FOLDER_ID set, sit in a folder of their own. Looked
+    // up BEFORE the model call or any rendering: with nobody to share it with, or a lookup that fails, nothing is rendered or uploaded (fail closed).
+    const restricted = (role as Role & { is_restricted?: boolean }).is_restricted === true;
+    let restrictedEmails: string[] | undefined;
+    let restrictedFolderId: string | undefined;
+    if (restricted) {
+      restrictedEmails = await allowListEmails(role.id);
+      if (restrictedEmails.length === 0) {
+        console.error(`[JD-Gen] ${role.id} is restricted and has no active allow-listed user with an address — not generating`);
+        return { generated: false, error: 'JD not generated: this restricted role has no one to share it with' };
+      }
+      const restrictedFolder = process.env.DRIVE_RESTRICTED_JD_FOLDER_ID?.trim();
+      if (restrictedFolder) restrictedFolderId = restrictedFolder;
+      else console.warn(`[JD-Gen] DRIVE_RESTRICTED_JD_FOLDER_ID is not set — ${role.id}'s JD goes to the standard folder (shared with the allow-list only, but a person with access to that folder still sees it)`);
+    }
+
     const content = await generateJdContent(role);
     if (!content) {
       console.error(`[JD-Gen] Skipping ${role.id} — content generation failed`);
@@ -260,6 +324,7 @@ async function generateAndSaveJd(role: Role): Promise<JdGenerationResult> {
       console.error(`[JD-Gen] DRIVE_JD_FOLDER_ID not set — skipping upload for ${role.id}`);
       return { generated: false, error: 'DRIVE_JD_FOLDER_ID not configured' };
     }
+    const uploadFolderId = restrictedFolderId ?? folderId;
 
     const [longFormBuffer, socialBuffer] = await Promise.all([
       renderLongFormJd(role, content),
@@ -267,10 +332,14 @@ async function generateAndSaveJd(role: Role): Promise<JdGenerationResult> {
     ]);
 
     const safeTitle = role.title.replace(/[^a-zA-Z0-9]+/g, '_');
-    const [longFormUpload, socialUpload] = await Promise.all([
-      uploadJdPdf(longFormBuffer, `DP_JD_${role.id}_${safeTitle}.pdf`, folderId),
-      uploadJdPdf(socialBuffer, `Social_${role.id}_${safeTitle}.pdf`, folderId),
-    ]);
+    const longFormName = restricted ? `DP_JD_${role.id}.pdf` : `DP_JD_${role.id}_${safeTitle}.pdf`;
+    const socialName = restricted ? `Social_${role.id}.pdf` : `Social_${role.id}_${safeTitle}.pdf`;
+    const uploadOptions = restrictedEmails ? { restrictedEmails } : undefined;
+    const [longFormUpload, socialUpload] = await Promise.all(
+      uploadOptions
+        ? [uploadJdPdf(longFormBuffer, longFormName, uploadFolderId, uploadOptions), uploadJdPdf(socialBuffer, socialName, uploadFolderId, uploadOptions)]
+        : [uploadJdPdf(longFormBuffer, longFormName, uploadFolderId), uploadJdPdf(socialBuffer, socialName, uploadFolderId)]
+    );
 
     // Only write the links once every step above has succeeded — a partial
     // failure leaves both columns untouched.
@@ -525,7 +594,10 @@ router.patch('/:id', async (req: Request, res: Response) => {
 // ─── GET /api/roles/:id/edit-log ──────────────────────────────────────────────
 router.get('/:id/edit-log', async (req: Request, res: Response) => {
   const role = await queryOne<{ hiring_manager_name: string | null }>('SELECT hiring_manager_name FROM roles WHERE id=$1', [req.params.id]);
-  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role?.hiring_manager_name);
+  // A role that does not exist is a 404 like on every other :id route (it used to answer an empty list, which would now tell a
+  // restricted role's 404 apart from a missing id).
+  if (!role) { sendNotFound(res, 'role'); return; }
+  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role.hiring_manager_name);
 
   const logs = await query(
     `SELECT el.*, u.name AS changed_by_name
@@ -549,7 +621,10 @@ router.get('/:id/edit-log', async (req: Request, res: Response) => {
 // belongs to that candidate's own timeline, not this one.
 router.get('/:id/activity', async (req: Request, res: Response) => {
   const role = await queryOne<{ hiring_manager_name: string | null }>('SELECT hiring_manager_name FROM roles WHERE id=$1', [req.params.id]);
-  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role?.hiring_manager_name);
+  // A role that does not exist is a 404 like on every other :id route (it used to answer an empty list, which would now tell a
+  // restricted role's 404 apart from a missing id).
+  if (!role) { sendNotFound(res, 'role'); return; }
+  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role.hiring_manager_name);
 
   const log = await query(
     // COALESCE, not a bare override: al.* already carries the row's own
@@ -587,7 +662,10 @@ router.get('/:id/activity', async (req: Request, res: Response) => {
 // ─── GET /api/roles/:id/pipeline — applications grouped by stage ──────────────
 router.get('/:id/pipeline', async (req: Request, res: Response) => {
   const role = await queryOne<{ hiring_manager_name: string | null }>('SELECT hiring_manager_name FROM roles WHERE id=$1', [req.params.id]);
-  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role?.hiring_manager_name);
+  // A role that does not exist is a 404 like on every other :id route (it used to answer an empty list, which would now tell a
+  // restricted role's 404 apart from a missing id).
+  if (!role) { sendNotFound(res, 'role'); return; }
+  const canSeeComp = canSeeCompForRole(req.user!.persona, req.user!.name, role.hiring_manager_name);
 
   const apps = await query(
     `SELECT a.*, c.full_name AS candidate_name, c.email, ag.name AS agency_name

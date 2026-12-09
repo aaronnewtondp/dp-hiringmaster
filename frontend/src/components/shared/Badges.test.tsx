@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { PriorityBadge, StageBadge, StatusBadge, AgingBadge, FitScore, SlaBadge, OverBudgetBadge, GenderBadge } from './Badges.tsx';
+import { PriorityBadge, StageBadge, StatusBadge, AgingBadge, FitScore, SlaBadge, OverBudgetBadge, GenderBadge, RestrictedBadge, RESTRICTED_ROLE_INFO } from './Badges.tsx';
 import { FIT_COLUMN_INFO } from '../../utils/columnInfo.ts';
 
 describe('PriorityBadge', () => {
@@ -132,5 +132,16 @@ describe('badge hovers say what the badge means', () => {
     expect(tip).toContain('No Close Target is set');
     expect(tip).toContain('flagged on the days it has been open');
     expect(tip).not.toContain('past its Close Target');
+  });
+});
+
+describe('RestrictedBadge', () => {
+  it('says Restricted and explains that persona does not grant access', () => {
+    render(<RestrictedBadge />);
+    const badge = screen.getByTestId('restricted-badge');
+    expect(badge).toHaveTextContent('Restricted');
+    expect(badge).toHaveAttribute('title', RESTRICTED_ROLE_INFO);
+    expect(RESTRICTED_ROLE_INFO).toMatch(/access list/);
+    expect(RESTRICTED_ROLE_INFO).toMatch(/does not grant access/);
   });
 });

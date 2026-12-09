@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db/index.js';
+import { visibleCandidateSql } from './roleAccess.js';
 
 // "Unmatched Candidates" — the union of two previously-separate concepts
 // (Candidates.tsx used to show these as two different amber banners,
@@ -16,23 +17,40 @@ import { query, queryOne } from '../db/index.js';
 // Shared by both candidates.ts's GET /unmatched (the Candidates page panel)
 // and dashboard.ts's candidates_unmatched KPI, so the same term never means
 // two different counts on two different pages.
-const UNMATCHED_CANDIDATES_CTE = `
+// The same normalisation candidateIngest.ts uses to match the submitted role text to a role title.
+const norm = (col: string) => `lower(regexp_replace(translate(trim(${col}), '–—', '--'), '\\s+', ' ', 'g'))`;
+
+/**
+ * The CTE. `hiddenIdx` is the 1-based position of the bound text[] of restricted role ids the caller may not see (leave it undefined
+ * when nothing is hidden: the SQL is then exactly what it was before restricted roles existed). With it:
+ *  - the "suggested role" subselects never resolve to a hidden role (they would name its id and title);
+ *  - a submission whose text IS a hidden role's title is dropped (it names the role in plain text), and the candidate is kept out of
+ *    the plain unlinked list too, so the person who applied there does not surface under another heading;
+ *  - a candidate whose every application is on a hidden role is dropped from the submissions half too (an earlier unmatched-role
+ *    submission leaves a row there whose suggested role is nulled, and with the later application on the hidden role it would read
+ *    as "resolved/removed" and list the person).
+ */
+function unmatchedCte(hiddenIdx?: number): string {
+  const notHidden = (col: string) => hiddenIdx ? `\n           AND COALESCE(${col}::text, '') <> ALL($${hiddenIdx}::text[])` : '';
+  const submittedNamesHiddenRole = (detailCol: string) =>
+    `EXISTS (SELECT 1 FROM roles hr WHERE hr.id = ANY($${hiddenIdx}::text[]) AND ${norm('hr.title')} = ${norm(detailCol)})`;
+  return `
   latest AS (
     SELECT DISTINCT ON (al.candidate_id, al.event_detail)
       al.candidate_id, c.full_name, c.email, al.event_detail AS submitted_text, al.created_at,
       (SELECT r.id FROM roles r
-         WHERE lower(regexp_replace(translate(trim(r.title), '–—', '--'), '\\s+', ' ', 'g'))
-             = lower(regexp_replace(translate(trim(al.event_detail), '–—', '--'), '\\s+', ' ', 'g'))
-           AND r.status NOT IN ('Closed – Filled', 'Closed – Cancelled')
+         WHERE ${norm('r.title')}
+             = ${norm('al.event_detail')}
+           AND r.status NOT IN ('Closed – Filled', 'Closed – Cancelled')${notHidden('r.id')}
          LIMIT 1) AS suggested_role_id,
       (SELECT r.title FROM roles r
-         WHERE lower(regexp_replace(translate(trim(r.title), '–—', '--'), '\\s+', ' ', 'g'))
-             = lower(regexp_replace(translate(trim(al.event_detail), '–—', '--'), '\\s+', ' ', 'g'))
-           AND r.status NOT IN ('Closed – Filled', 'Closed – Cancelled')
+         WHERE ${norm('r.title')}
+             = ${norm('al.event_detail')}
+           AND r.status NOT IN ('Closed – Filled', 'Closed – Cancelled')${notHidden('r.id')}
          LIMIT 1) AS suggested_role_title
     FROM activity_log al
     JOIN candidates c ON c.id = al.candidate_id
-    WHERE al.event_type = 'Unmatched Role — Manual Reconciliation'
+    WHERE al.event_type = 'Unmatched Role — Manual Reconciliation'${hiddenIdx ? `\n      AND NOT ${submittedNamesHiddenRole('al.event_detail')}\n      AND ${visibleCandidateSql('c', hiddenIdx)}` : ''}
     ORDER BY al.candidate_id, al.event_detail, al.created_at DESC
   ),
   resolved_removed AS (
@@ -46,7 +64,9 @@ const UNMATCHED_CANDIDATES_CTE = `
            NULL::text AS suggested_role_id, NULL::text AS suggested_role_title
     FROM candidates c
     WHERE NOT EXISTS (SELECT 1 FROM applications a WHERE a.candidate_id = c.id)
-      AND NOT EXISTS (SELECT 1 FROM resolved_removed rr WHERE rr.candidate_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM resolved_removed rr WHERE rr.candidate_id = c.id)${hiddenIdx
+        ? `\n      AND NOT EXISTS (SELECT 1 FROM activity_log hl WHERE hl.candidate_id = c.id AND hl.event_type = 'Unmatched Role — Manual Reconciliation' AND ${submittedNamesHiddenRole('hl.event_detail')})`
+        : ''}
   ),
   unmatched AS (
     SELECT * FROM resolved_removed
@@ -54,6 +74,7 @@ const UNMATCHED_CANDIDATES_CTE = `
     SELECT * FROM plain_unlinked
   )
 `;
+}
 
 export interface UnmatchedCandidateRow {
   candidate_id:         string;
@@ -65,18 +86,30 @@ export interface UnmatchedCandidateRow {
   suggested_role_title: string | null;
 }
 
-export async function fetchUnmatchedCandidates(limit: number, offset: number): Promise<{ rows: UnmatchedCandidateRow[]; total: number }> {
+/**
+ * `hidden` = req.hiddenRoleIds (restricted roles the caller may not see); default none. A row that would only exist because of a hidden
+ * role is dropped, and a suggested role is never a hidden one.
+ */
+export async function fetchUnmatchedCandidates(
+  limit: number, offset: number, hidden: readonly string[] = [],
+): Promise<{ rows: UnmatchedCandidateRow[]; total: number }> {
   const [rows, countResult] = await Promise.all([
     query<UnmatchedCandidateRow>(
-      `WITH ${UNMATCHED_CANDIDATES_CTE} SELECT * FROM unmatched ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
-      [limit, offset]
+      `WITH ${unmatchedCte(hidden.length ? 3 : undefined)} SELECT * FROM unmatched ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
+      hidden.length ? [limit, offset, [...hidden]] : [limit, offset]
     ),
-    queryOne<{ count: string }>(`WITH ${UNMATCHED_CANDIDATES_CTE} SELECT COUNT(*) as count FROM unmatched`),
+    queryOne<{ count: string }>(
+      `WITH ${unmatchedCte(hidden.length ? 1 : undefined)} SELECT COUNT(*) as count FROM unmatched`,
+      hidden.length ? [[...hidden]] : undefined
+    ),
   ]);
   return { rows, total: parseInt(countResult?.count || '0') };
 }
 
-export async function countUnmatchedCandidates(): Promise<number> {
-  const countResult = await queryOne<{ count: string }>(`WITH ${UNMATCHED_CANDIDATES_CTE} SELECT COUNT(*) as count FROM unmatched`);
+export async function countUnmatchedCandidates(hidden: readonly string[] = []): Promise<number> {
+  const countResult = await queryOne<{ count: string }>(
+    `WITH ${unmatchedCte(hidden.length ? 1 : undefined)} SELECT COUNT(*) as count FROM unmatched`,
+    hidden.length ? [[...hidden]] : undefined
+  );
   return parseInt(countResult?.count || '0');
 }

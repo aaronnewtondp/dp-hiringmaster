@@ -9,6 +9,7 @@ import LinkToRoleModal from '../components/shared/LinkToRoleModal.tsx';
 import MultiSelectFilter from '../components/shared/MultiSelectFilter.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { usePersistedState } from '../hooks/usePersistedState.ts';
+import { usePruneRoleIds } from '../hooks/usePruneRoleIds.ts';
 import { formatDistanceToNow } from 'date-fns';
 import InfoTooltip from '../components/shared/InfoTooltip.tsx';
 import { GENDER_COLUMN_INFO, FIT_COLUMN_INFO, CTC_COLUMN_INFO, lastUpdatedInfo, NOTICE_PERIOD_INFO, COMPANY_INDUSTRY_INFO } from '../utils/columnInfo.ts';
@@ -104,6 +105,7 @@ export default function TalentPool() {
     queryFn:  () => rolesApi.filterOptions(),
   });
   const roleOptions = (roleFilterOptions?.data?.roles || []).map(r => ({ value: r.id, label: r.title }));
+  usePruneRoleIds(roleIds, resetAndSet<string[]>(setRoleIds), roleFilterOptions ? roleOptions : undefined);
 
   useEffect(() => {
     if (!data?.data) return;

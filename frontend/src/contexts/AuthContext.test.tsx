@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AuthUser, Persona } from '../types/index.ts';
 
 // AuthContext is vi.mock'ed in 17 other test files and every one of them hand-copies its flag derivation; this is the only place the REAL provider runs.
@@ -310,15 +311,17 @@ describe('AuthContext — logout', () => {
     expect(localStorage.getItem('hms_user')).toBeNull();
   });
 
-  it('removes only the session keys: other stored preferences survive', () => {
+  it('removes the session keys and the remembered filters of the tab (sessionStorage hms:*); other stored preferences survive', () => {
     seed(userOf('hr_recruiter'));
     localStorage.setItem('hms:some.filter', '"kept"'); localStorage.setItem('unrelated', 'kept');
-    sessionStorage.setItem('hms:sourcing.role', '"R1"');
+    sessionStorage.setItem('hms:sourcing.role', '"R1"'); sessionStorage.setItem('hms:candidates.roleIds', '["R0023"]'); sessionStorage.setItem('unrelated', 'kept');
     mount();
     act(() => latest.logout());
     expect(localStorage.getItem('hms:some.filter')).toBe('"kept"');
     expect(localStorage.getItem('unrelated')).toBe('kept');
-    expect(sessionStorage.getItem('hms:sourcing.role')).toBe('"R1"');
+    expect(sessionStorage.getItem('hms:sourcing.role')).toBeNull();
+    expect(sessionStorage.getItem('hms:candidates.roleIds')).toBeNull();
+    expect(sessionStorage.getItem('unrelated')).toBe('kept');
   });
 
   it('does not call the API (the session is dropped on this device only) and is safe to call when nobody is signed in', () => {
@@ -344,5 +347,61 @@ describe('useAuth', () => {
   it('throws a clear error when used outside AuthProvider', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(() => render(<Probe />)).toThrow('useAuth must be used within AuthProvider');
+  });
+});
+
+
+// ═══ A tab never hands one person's cached data to the next person ═════════════════════════════════════
+// Restricted roles are hidden by the API per user, but react-query keys (['role', id], ['roles', 'filter-options'], …) and the remembered filters in
+// sessionStorage are not user-scoped: without a wipe on sign-out AND sign-in, the next person on the tab is served the previous person's cache.
+describe('AuthContext — the tab is wiped on sign-out and on sign-in', () => {
+  const mountWithCache = (qc: QueryClient) => render(<QueryClientProvider client={qc}><AuthProvider><Probe /></AuthProvider></QueryClientProvider>);
+  const filled = () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['role', 'R0023'], { data: { role: { id: 'R0023', title: 'Restricted role' } } });
+    qc.setQueryData(['roles', 'filter-options'], { data: { roles: [{ id: 'R0023', title: 'Restricted role' }] } });
+    sessionStorage.setItem('hms:candidates.roleIds', '["R0023"]'); sessionStorage.setItem('hms:dashboard.roleIds', '["R0023"]');
+    return qc;
+  };
+
+  it('logout empties the query cache and removes every sessionStorage hms: key', () => {
+    seed(userOf('hr_recruiter'));
+    const qc = filled();
+    mountWithCache(qc);
+    expect(qc.getQueryCache().getAll()).toHaveLength(2);
+    act(() => latest.logout());
+    expect(qc.getQueryCache().getAll()).toHaveLength(0);
+    expect(qc.getQueryData(['role', 'R0023'])).toBeUndefined();
+    expect(sessionStorage.getItem('hms:candidates.roleIds')).toBeNull();
+    expect(sessionStorage.getItem('hms:dashboard.roleIds')).toBeNull();
+  });
+
+  it('a password sign-in empties the cache and the remembered filters left by whoever used the tab before', async () => {
+    const qc = filled();
+    loginImpl = async () => ({ data: { token: 'tok-new', user: userOf('hr_recruiter') } });
+    mountWithCache(qc);
+    await act(async () => { await latest.login('a@b.test', 'pw'); });
+    expect(state()).toBe('in:hr_recruiter');
+    expect(qc.getQueryCache().getAll()).toHaveLength(0);
+    expect(sessionStorage.getItem('hms:candidates.roleIds')).toBeNull();
+  });
+
+  it('a Google sign-in does the same', async () => {
+    const qc = filled();
+    googleImpl = async () => ({ data: { token: 'tok-g', user: userOf('leadership') } });
+    mountWithCache(qc);
+    await act(async () => { await latest.loginWithGoogle('cred'); });
+    expect(state()).toBe('in:leadership');
+    expect(qc.getQueryCache().getAll()).toHaveLength(0);
+    expect(sessionStorage.getItem('hms:dashboard.roleIds')).toBeNull();
+  });
+
+  it('a failed sign-in wipes nothing (the session did not change)', async () => {
+    const qc = filled();
+    loginImpl = async () => { throw new Error('bad credentials'); };
+    mountWithCache(qc);
+    await act(async () => { await latest.login('a@b.test', 'nope').catch(() => {}); });
+    expect(qc.getQueryCache().getAll()).toHaveLength(2);
+    expect(sessionStorage.getItem('hms:candidates.roleIds')).not.toBeNull();
   });
 });

@@ -48,6 +48,13 @@ async function main() {
     process.exit(1);
   }
 
+  // A restricted role's files are never shared domain-wide, and this script uploads with the domain-wide reader: refuse
+  // before anything is uploaded (a restricted role's JD is made by the Approve flow, shared with its allow-list only).
+  if ((role as Role & { is_restricted?: boolean }).is_restricted === true) {
+    console.error(`${role.id} is a restricted role: this script would share its JD with the whole company domain. Nothing was uploaded.`);
+    process.exit(1);
+  }
+
   const folderId = process.env.DRIVE_JD_FOLDER_ID;
   if (!folderId) {
     console.error('DRIVE_JD_FOLDER_ID is not set');

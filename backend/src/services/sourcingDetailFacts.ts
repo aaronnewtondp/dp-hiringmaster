@@ -2,6 +2,7 @@
 // a fixed handful of queries however many plans there are — never a per-plan loop. Shared by the role page, the leadership overview
 // and the engine, so all three always agree.
 import { query } from '../db/index.js';
+import { hiddenFragment } from '../utils/roleAccess.js';
 import { addCalendarDays, istDate, mondayOf } from '../utils/workingDays.js';
 import { mergeDetailThresholds, DetailThresholds, RowStatus, TrackedAs } from '../utils/sourcingDetail.js';
 import { QUALIFIED_TIMESTAMPS_SQL } from '../utils/sourcingQualified.js';
@@ -21,11 +22,17 @@ const emptyOutreach = (): OutreachFact => ({
   people: 0, contacted: 0, followups: 0, replied: 0, qualified: 0, contacted_7d: 0, contacted_last_week: 0, stale_found: 0, last_upload: null, last_contact: null,
 });
 
-export async function loadDetailFacts(opts: { planIds?: string[]; statuses?: string[]; now?: Date } = {}): Promise<DetailFacts[]> {
+/**
+ * `excludeRoleIds`: roles to leave out — the READ paths pass the caller's hidden restricted roles (req.hiddenRoleIds). The engine
+ * (jobs/sourcingDetailChecker.ts) passes nothing and stays unfiltered: a restricted role's alerts must still be raised for the people on its
+ * allow-list, and every read of them is filtered.
+ */
+export async function loadDetailFacts(opts: { planIds?: string[]; statuses?: string[]; now?: Date; excludeRoleIds?: readonly string[] } = {}): Promise<DetailFacts[]> {
   const now = opts.now ?? new Date();
   const today = istDate(now);
   const settings = await loadSettings();
   const statuses = opts.statuses ?? ['draft', 'active', 'paused'];
+  const exclude = opts.excludeRoleIds ?? [];
 
   const plans = await query<{
     plan_id: string; role_id: string; title: string; priority: string; plan_status: string; activated_on: string | null; weekly_qualified_target: number | null;
@@ -35,8 +42,8 @@ export async function loadDetailFacts(opts: { planIds?: string[]; statuses?: str
             to_char(p.activated_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS activated_on, p.weekly_qualified_target,
             (SELECT d.company_list_ids::text[] FROM sourcing_plan_details d WHERE d.plan_id = p.id) AS company_list_ids
        FROM sourcing_plans p JOIN roles r ON r.id = p.role_id
-      WHERE p.status = ANY($1::text[]) AND ($2::bigint[] IS NULL OR p.id = ANY($2::bigint[]))`,
-    [statuses, opts.planIds ?? null]);
+      WHERE p.status = ANY($1::text[]) AND ($2::bigint[] IS NULL OR p.id = ANY($2::bigint[]))${hiddenFragment(exclude, 'p.role_id', 3)}`,
+    exclude.length ? [statuses, opts.planIds ?? null, [...exclude]] : [statuses, opts.planIds ?? null]);
   if (!plans.length) return [];
   const planIds = plans.map(p => p.plan_id);
   const roleIds = plans.map(p => p.role_id);

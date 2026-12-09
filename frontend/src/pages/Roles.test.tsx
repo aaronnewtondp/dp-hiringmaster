@@ -342,3 +342,22 @@ describe('Roles — filters survive leaving the page and coming back', () => {
     expect(shownTitles()).toEqual(['Test Role Alpha']);
   });
 });
+
+describe('Roles — the Restricted badge', () => {
+  it('shows a Restricted badge beside a role the server marks is_restricted, and on no other row', async () => {
+    list.mockResolvedValue({ data: { roles: [ALPHA, role({ id: 'R9003', title: 'Test Role Gamma', is_restricted: true })] } });
+    mount();
+    await screen.findByText('Test Role Gamma');
+    const badges = screen.getAllByTestId('restricted-badge');
+    expect(badges).toHaveLength(1);
+    expect(screen.getByText('Test Role Gamma').closest('td')).toContainElement(badges[0]);
+    expect(screen.getByText('Test Role Alpha').closest('td')!.querySelector('[data-testid="restricted-badge"]')).toBeNull();
+  });
+
+  it('shows no badge when the field is absent or false (the ordinary case)', async () => {
+    list.mockResolvedValue({ data: { roles: [ALPHA, role({ id: 'R9003', title: 'Test Role Gamma', is_restricted: false })] } });
+    mount();
+    await screen.findByText('Test Role Gamma');
+    expect(screen.queryByTestId('restricted-badge')).toBeNull();
+  });
+});

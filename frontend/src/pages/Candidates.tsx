@@ -16,6 +16,7 @@ import { interpolateRejectionDraft } from '../utils/rejectionEmailTemplates.ts';
 import { isSkippableStageGate, apiErrorMessage } from '../utils/stageGate.ts';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { usePersistedState } from '../hooks/usePersistedState.ts';
+import { usePruneRoleIds } from '../hooks/usePruneRoleIds.ts';
 import { formatDistanceToNow } from 'date-fns';
 import InfoTooltip from '../components/shared/InfoTooltip.tsx';
 import {
@@ -165,6 +166,8 @@ export default function Candidates() {
   });
   const modeOptions = filterOptionsData?.data?.recruitment_modes || [];
   const roleOptions = (filterOptionsData?.data?.roles || []).map(r => ({ value: r.id, label: r.title }));
+  // A remembered Role filter the dropdown no longer offers (a restricted role this person may not see) must not stay an invisible filter
+  usePruneRoleIds(roleIds, setRoleIds, filterOptionsData ? roleOptions : undefined);
 
   // Candidates.tsx's main table is application-row driven, so a candidate
   // with zero applications never shows up there — surfaced separately here

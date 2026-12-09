@@ -10,6 +10,22 @@ export function PriorityBadge({ priority }: { priority: Priority }) {
   );
 }
 
+// ─── Restricted-role badge ────────────────────────────────────────────────────
+// Shown beside a role's title when the backend says the role is restricted (roles.is_restricted). The backend sends the role only to the people on its
+// access list, so seeing this badge means "you are one of the few who may see this": it is a reminder not to share it, never a control.
+export const RESTRICTED_ROLE_INFO = 'Restricted role: only the people on its access list can see this role, its candidates, sourcing and tasks. Being HR, Leadership or Super Admin does not grant access to it.';
+export function RestrictedBadge() {
+  return (
+    <span
+      data-testid="restricted-badge"
+      className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-white whitespace-nowrap"
+      title={RESTRICTED_ROLE_INFO}
+    >
+      Restricted
+    </span>
+  );
+}
+
 // ─── Stage badge ──────────────────────────────────────────────────────────────
 export function StageBadge({ stage }: { stage: string }) {
   const color =

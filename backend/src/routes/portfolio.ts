@@ -10,6 +10,7 @@ import { STALE_RUNNING_SECONDS } from '../services/portfolio/jobState.js';
 import { hasReadableText } from '../services/portfolio/text.js';
 import { isReviewKind, reviewProfileFor } from '../services/portfolio/profiles.js';
 import type { PortfolioReviewKind } from '../services/portfolio/types.js';
+import { assertRoleVisible, hiddenRoleIdsOf } from '../utils/roleAccess.js';
 
 // Mounted at /api/applications, ahead of applicationsRouter. Auth is applied
 // per route (not router-wide) because the batch endpoint is secret-protected
@@ -21,11 +22,15 @@ const router = Router();
  * marketing one) and (re)queues the review. This is both the manual "Re-run" action and the backfill primitive —
  * re-extracting each time means a link the first extraction missed can be picked up.
  */
-export async function requeue(applicationId: string): Promise<
+export async function requeue(applicationId: string, opts: { hiddenRoleIds?: readonly string[] } = {}): Promise<
   { ok: true; status: string; links: number; queued: boolean } | { ok: false; code: number; error: string }
 > {
   const app = await queryOne<Application>('SELECT * FROM applications WHERE id=$1', [applicationId]);
   if (!app) return { ok: false, code: 404, error: 'Application not found' };
+  // Restricted roles: an application on a role the caller may not see is, to them, an application that does not exist. Decided
+  // before the role/candidate reads, the Drive fetch and the queue. (The secret-protected backfill passes no hidden set: it has no
+  // user, and returns ids and counts only.)
+  if (opts.hiddenRoleIds?.includes(String(app.role_id ?? ''))) return { ok: false, code: 404, error: 'Application not found' };
   const role = await queryOne<Role>('SELECT * FROM roles WHERE id=$1', [app.role_id]);
   const profile = reviewProfileFor(role);
   if (!profile) return { ok: false, code: 400, error: 'Portfolio review is not enabled for this role' };
@@ -90,6 +95,9 @@ router.get('/:id/portfolio-analysis', authenticate, async (req: Request, res: Re
             a.portfolio_analyzed_at, a.score_portfolio, a.score_portfolio_note, r.portfolio_review_kind AS review_kind
      FROM applications a LEFT JOIN roles r ON r.id = a.role_id WHERE a.id=$1`, [req.params.id]);
   if (!app) { res.status(404).json({ error: 'Application not found' }); return; }
+  // authenticate() is per route in this router, so router.param cannot guard it (it would run before authenticate): checked here,
+  // before the stored review is read.
+  if (!assertRoleVisible(req, res, app.role_id, 'application')) return;
   const row = await queryOne<{ analysis: { kind?: string } | null }>('SELECT analysis FROM portfolio_analyses WHERE application_id=$1', [req.params.id]);
   res.json({
     // Which review this is. A stored review names its own kind; one that names none (every review made before kinds
@@ -109,7 +117,7 @@ router.get('/:id/portfolio-analysis', authenticate, async (req: Request, res: Re
 
 // POST — HR re-runs the review (re-extracts the links, queues the job).
 router.post('/:id/portfolio-analysis', authenticate, requireHR, async (req: Request, res: Response) => {
-  const r = await requeue(String(req.params.id));
+  const r = await requeue(String(req.params.id), { hiddenRoleIds: hiddenRoleIdsOf(req) });
   if (!r.ok) { res.status(r.code).json({ error: r.error }); return; }
   res.status(202).json({ status: r.status, links: r.links, queued: r.queued });
 });

@@ -1,6 +1,7 @@
 import { query, queryOne, transaction } from '../db/index.js';
 import { Priority, SLA_HOURS } from '../types/index.js';
 import { computeAging } from '../utils/aging.js';
+import { notRestrictedSql } from '../utils/roleAccess.js';
 
 const CHECK_NAMES = [
   'resolveOrphanedActions', 'resolveStaleStageActionTypes', 'resolveUnknownActionTypes',
@@ -640,35 +641,44 @@ async function checkRoleAging(): Promise<void> {
   // that used to follow it per-role (up to 2 round trips × N roles) are
   // batched below into at most 3 total, regardless of how many roles.
   const redRoles: Array<{ title: string; priority: string; role_id: string; days_overdue: number }> = [];
-  const nonRedTitles: string[] = [];
+  const nonRed: Array<{ id: string; title: string }> = [];
   for (const role of roles) {
     const { days_overdue, aging_alert } = computeAging(role.start_date, role.target_closure_date, role.priority as Priority, role.status);
     if (aging_alert === 'red') {
       redRoles.push({ title: role.title, priority: role.priority, role_id: role.id, days_overdue });
     } else {
-      nonRedTitles.push(role.title);
+      nonRed.push({ id: role.id, title: role.title });
     }
   }
 
+  // An existing alert is matched on role_id, NOT on the role's title (restricted roles: two roles can share a title, and a
+  // title match would let one role's alert resolve — or suppress — another's, which for a restricted role also decides who
+  // can see the row). A legacy row written before role_id was filled in (role_id NULL) still matches on its title, as before.
+  // The sweep deliberately keeps covering restricted roles: the people allowed to see one still get its alerts, and every read
+  // path filters on role.
+
   // No longer overdue (Close Target pushed out, or was cleared) — resolve
-  // any lingering alert rather than leaving it stuck open. Same predicate
-  // as before, just role_title = ANY(...) instead of one UPDATE per role.
-  if (nonRedTitles.length > 0) {
+  // any lingering alert rather than leaving it stuck open. One UPDATE for
+  // all such roles rather than one per role.
+  if (nonRed.length > 0) {
     await query(
       `UPDATE pending_actions SET resolved=true, resolved_at=NOW()
-       WHERE role_title = ANY($1::text[]) AND action_type='Role aging alert' AND resolved=false`,
-      [nonRedTitles]
+       WHERE (role_id = ANY($1::text[]) OR (role_id IS NULL AND role_title = ANY($2::text[])))
+         AND action_type='Role aging alert' AND resolved=false`,
+      [nonRed.map(r => r.id), nonRed.map(r => r.title)]
     );
   }
 
   if (redRoles.length > 0) {
-    const existingRows = await query<{ role_title: string }>(
-      `SELECT DISTINCT role_title FROM pending_actions
-       WHERE role_title = ANY($1::text[]) AND action_type='Role aging alert' AND resolved=false`,
-      [redRoles.map(r => r.title)]
+    const existingRows = await query<{ role_id: string | null; role_title: string }>(
+      `SELECT DISTINCT role_id, role_title FROM pending_actions
+       WHERE (role_id = ANY($1::text[]) OR (role_id IS NULL AND role_title = ANY($2::text[])))
+         AND action_type='Role aging alert' AND resolved=false`,
+      [redRoles.map(r => r.role_id), redRoles.map(r => r.title)]
     );
-    const existingTitles = new Set(existingRows.map(r => r.role_title));
-    const toInsert = redRoles.filter(r => !existingTitles.has(r.title));
+    const existingIds = new Set(existingRows.filter(r => r.role_id).map(r => r.role_id as string));
+    const existingLegacyTitles = new Set(existingRows.filter(r => !r.role_id).map(r => r.role_title));
+    const toInsert = redRoles.filter(r => !existingIds.has(r.role_id) && !existingLegacyTitles.has(r.title));
 
     if (toInsert.length > 0) {
       await query(
@@ -735,8 +745,15 @@ async function checkJoiningRisk(): Promise<void> {
 // ─── Daily email digest ───────────────────────────────────────────────────────
 export async function sendDailyDigest(): Promise<void> {
   const nodemailer = await import('nodemailer');
+  // This e-mail goes to the shared HR inbox: it has no recipient-by-recipient visibility, so a restricted role's rows (roles.
+  // is_restricted) are left out of it entirely. A row is about a restricted role when the role of its application (the current
+  // one), else its own role_id, is restricted — some writers insert rows with no role_id.
   const actions = await query<{ owner_type: string; action_type: string; description: string; candidate_name: string; role_title: string; hours_overdue: number }>(`
-    SELECT * FROM pending_actions WHERE resolved=false ORDER BY owner_type, priority_level DESC
+    SELECT pa.* FROM pending_actions pa
+    LEFT JOIN applications a ON a.id = pa.application_id
+    LEFT JOIN roles r ON r.id = COALESCE(a.role_id, pa.role_id)
+    WHERE pa.resolved=false AND ${notRestrictedSql('r')}
+    ORDER BY pa.owner_type, pa.priority_level DESC
   `);
 
   if (actions.length === 0) { console.log('[Digest] No pending actions — skipping email'); return; }

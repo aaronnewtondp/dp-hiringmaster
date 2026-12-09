@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { query, queryOne, transaction } from '../db/index.js';
 import { authenticate, requireHR } from '../middleware/auth.js';
+import { hiddenRoleIdsOf } from '../utils/roleAccess.js';
 
 const router = Router();
 router.use(authenticate, requireHR);
@@ -13,38 +14,52 @@ router.use(authenticate, requireHR);
 // reached Offer Accepted+ doesn't count twice, and gated on Offer Accepted
 // or Joined specifically — Offer Released isn't a hire yet, the offer could
 // still fall through.
-const TOTAL_HIRED_SUBQUERY = `(
+//
+// Restricted roles (roles.is_restricted): total_submitted and total_hired are AGGREGATES over applications, so a restricted role's
+// applications must not be counted for a caller who may not see that role (otherwise an agency's totals would reveal that a
+// submission or a hire exists on it). `hiddenParam` is the 1-based position of the caller's req.hiddenRoleIds (text[]) among the
+// statement's parameters, or null when nothing is hidden (then the SQL is exactly what it was). NULL-safe: an application with
+// no role stays counted.
+const hiddenApp = (alias: string, hiddenParam: number | null) =>
+  hiddenParam === null ? '' : ` AND COALESCE(${alias}.role_id, '') <> ALL($${hiddenParam}::text[])`;
+
+const totalHiredSubquery = (hiddenParam: number | null) => `(
        SELECT COUNT(DISTINCT c.id) FROM candidates c
        WHERE c.sourced_by_agency_id = a.id
          AND EXISTS (
            SELECT 1 FROM applications app2
-           WHERE app2.candidate_id = c.id AND app2.stage IN ('Offer Accepted','Joined')
+           WHERE app2.candidate_id = c.id AND app2.stage IN ('Offer Accepted','Joined')${hiddenApp('app2', hiddenParam)}
          )
      )`;
 
-router.get('/', async (_req, res: Response) => {
+router.get('/', async (req: Request, res: Response) => {
+  const hidden = hiddenRoleIdsOf(req);
+  const hp = hidden.length ? 1 : null;
   const agencies = await query(
     `SELECT a.*,
        COUNT(DISTINCT app.id) FILTER (WHERE app.status NOT IN ('Rejected','Withdrawn')) AS total_submitted,
-       ${TOTAL_HIRED_SUBQUERY} AS total_hired
+       ${totalHiredSubquery(hp)} AS total_hired
      FROM agencies a
-     LEFT JOIN applications app ON app.agency_id = a.id
+     LEFT JOIN applications app ON app.agency_id = a.id${hiddenApp('app', hp)}
      GROUP BY a.id
-     ORDER BY a.name`
+     ORDER BY a.name`,
+    hidden.length ? [hidden] : []
   );
   res.json({ agencies });
 });
 
 router.get('/:id', async (req: Request, res: Response) => {
+  const hidden = hiddenRoleIdsOf(req);
+  const hp = hidden.length ? 2 : null;
   const agency = await queryOne(
     `SELECT a.*,
        COUNT(DISTINCT app.id) FILTER (WHERE app.status NOT IN ('Rejected','Withdrawn')) AS total_submitted,
-       ${TOTAL_HIRED_SUBQUERY} AS total_hired
+       ${totalHiredSubquery(hp)} AS total_hired
      FROM agencies a
-     LEFT JOIN applications app ON app.agency_id = a.id
+     LEFT JOIN applications app ON app.agency_id = a.id${hiddenApp('app', hp)}
      WHERE a.id = $1
      GROUP BY a.id`,
-    [req.params.id]
+    hidden.length ? [req.params.id, hidden] : [req.params.id]
   );
   if (!agency) { res.status(404).json({ error: 'Agency not found' }); return; }
   res.json({ agency });

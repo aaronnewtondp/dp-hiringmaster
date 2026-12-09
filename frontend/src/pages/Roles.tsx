@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Plus, ChevronRight, Search } from 'lucide-react';
 import { rolesApi } from '../services/api.ts';
 import { Role, PRIORITIES, ROLE_STATUSES, LOCATIONS, DEPARTMENTS } from '../types/index.ts';
-import { PriorityBadge, AgingBadge, StageBadge, Spinner, EmptyState } from '../components/shared/Badges.tsx';
+import { PriorityBadge, AgingBadge, StageBadge, Spinner, EmptyState, RestrictedBadge } from '../components/shared/Badges.tsx';
 import InfoTooltip from '../components/shared/InfoTooltip.tsx';
 import { AGE_COLUMN_INFO } from '../utils/columnInfo.ts';
 
@@ -145,6 +145,7 @@ export default function Roles() {
                     <Link to={`/roles/${role.id}`} className="font-medium text-gray-900 hover:text-dp-600 transition-colors">
                       {role.title}
                     </Link>
+                    {role.is_restricted === true && <span className="ml-2 align-middle"><RestrictedBadge /></span>}
                     <div className="text-xs text-gray-400">{role.id}</div>
                   </td>
                   <td className="table-td"><PriorityBadge priority={role.priority} /></td>

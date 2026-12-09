@@ -150,6 +150,13 @@ describe('Active Candidates — the request each filter sends', () => {
     await waitFor(() => expect(lastRequest()).toEqual({ ...BASE, role_id: ['R9002', 'R9001'] }));
   });
 
+  it('a remembered Role filter that the dropdown no longer offers (a restricted role this person may not see) is dropped, not sent as an invisible filter', async () => {
+    sessionStorage.setItem('hms:candidates.roleIds', JSON.stringify(['R9002', 'R0023']));
+    await showList();
+    await waitFor(() => expect(lastRequest()).toEqual({ ...BASE, role_id: ['R9002'] }));
+    await waitFor(() => expect(sessionStorage.getItem('hms:candidates.roleIds')).toBe('["R9002"]'));
+  });
+
   it('Gender: Male and Female send M and F; "Not tagged" sends the literal UNKNOWN (alone, and next to M)', async () => {
     await showList();
     await pick(/^Gender/, 'Male');

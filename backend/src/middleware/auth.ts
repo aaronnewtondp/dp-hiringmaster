@@ -3,12 +3,19 @@ import jwt from 'jsonwebtoken';
 import { JwtPayload, Persona } from '../types/index.js';
 import { isNamedHiringManager } from '../utils/hiringManagers.js';
 import { queryOne } from '../db/index.js';
+import { hiddenRoleIdsFor } from '../services/roleAccess.js';
 
 // Extend Express Request to carry the decoded JWT payload
 declare global {
   namespace Express {
     interface Request {
       user?: JwtPayload;
+      /**
+       * Restricted roles (roles.is_restricted) this caller may NOT see: every restricted role whose role_access list does not hold
+       * their user id. Set by authenticate() for every authenticated request (`[]` when nothing is restricted); persona never
+       * lifts it. Use utils/roleAccess.ts (SQL fragments, canViewRole, assertRoleVisible) and utils/roleFilters.ts with it.
+       */
+      hiddenRoleIds?: string[];
     }
   }
 }
@@ -121,6 +128,17 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     }
     // The database is the authority on the persona; the token only says who signed in. (`name` and `email` still come from the token.)
     if (access.persona && access.persona !== payload.persona) req.user = { ...payload, persona: access.persona };
+
+    // Restricted roles: which of them this user may NOT see (the allow-list is the only thing that grants access; persona never
+    // does). Smoke-test accounts see none of them. A failed lookup fails CLOSED: never "nothing is restricted".
+    try {
+      req.hiddenRoleIds = await hiddenRoleIdsFor(payload.userId, { everythingHidden: isSmokeAccount(payload.email) });
+    } catch {
+      delete req.user;
+      delete req.hiddenRoleIds;
+      res.status(503).json({ error: 'Could not verify role access' });
+      return;
+    }
     next();
   } catch {
     if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });

@@ -5,7 +5,7 @@ import { Users, ChevronRight, BarChart3, Pencil } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { rolesApi } from '../services/api.ts';
 import { Role, Application, STAGES, ROLE_STATUSES, LOCATIONS, DEPARTMENTS, EMPLOYMENT_TYPES, VACANCY_REASONS, RECRUITMENT_CHANNELS, PRIORITIES } from '../types/index.ts';
-import { PriorityBadge, AgingBadge, StageBadge, FitScore, Spinner, EmptyState } from '../components/shared/Badges.tsx';
+import { PriorityBadge, AgingBadge, StageBadge, FitScore, Spinner, EmptyState, RestrictedBadge } from '../components/shared/Badges.tsx';
 import EditableSection from '../components/shared/EditableSection.tsx';
 import { HIRING_MANAGER_FIELD_HINT } from '../utils/hiringManagers.ts';
 import { SLA_FLAG_INFO } from '../utils/columnInfo.ts';
@@ -209,6 +209,7 @@ export default function RoleDetail() {
               <h1 className="text-xl font-semibold text-gray-900">{role.title}</h1>
               <PriorityBadge priority={role.priority} />
               <StageBadge stage={role.status} />
+              {role.is_restricted === true && <RestrictedBadge />}
             </div>
             <div className="flex items-center gap-4 mt-1 text-sm text-gray-500">
               <span>{role.department}</span>

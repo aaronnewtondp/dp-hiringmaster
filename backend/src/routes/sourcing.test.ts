@@ -14,13 +14,13 @@ const h = vi.hoisted(() => ({
   loadSettings: vi.fn(), saveSettings: vi.fn(), getAdvice: vi.fn(), getWorkspace: vi.fn(), maybeRunSourcingCheck: vi.fn(),
 }));
 
-// authenticate()'s live is_active lookup is answered here, ahead of h.query / h.queryOne, so it neither shows up in what the
-// route queried nor consumes a programmed reply (see src/test/accessLookup.ts).
+// authenticate()'s two lookups (live is_active, and the restricted-roles list) are answered here, ahead of h.query / h.queryOne, so
+// they neither show up in what the route queried nor consume a programmed reply (see src/test/accessLookup.ts).
 vi.mock('../db/index.js', async () => {
-  const { isAccessLookup, ACTIVE_ACCOUNT_ROWS } = await import('../test/accessLookup.js');
+  const { isAuthLookup, authLookupRows } = await import('../test/accessLookup.js');
   return {
-    query: async (...a: unknown[]) => (isAccessLookup(a[0]) ? ACTIVE_ACCOUNT_ROWS : h.query(...a)),
-    queryOne: async (...a: unknown[]) => (isAccessLookup(a[0]) ? ACTIVE_ACCOUNT_ROWS[0] : h.queryOne(...a)),
+    query: async (...a: unknown[]) => (isAuthLookup(a[0]) ? authLookupRows(a[0]) : h.query(...a)),
+    queryOne: async (...a: unknown[]) => (isAuthLookup(a[0]) ? authLookupRows(a[0])[0] : h.queryOne(...a)),
     transaction: vi.fn(), pool: {},
   };
 });
@@ -403,7 +403,7 @@ describe('GET /workspace', () => {
     expect(r.json).toMatchObject({ enabled: true, read_only: false, roles: [{ role_id: 'R1' }] });
     expect(h.ensureDraftPlansForOpenRoles).toHaveBeenCalledTimes(1);
     expect(h.maybeRunSourcingCheck).toHaveBeenCalledTimes(1);
-    expect(h.getWorkspace).toHaveBeenCalledWith({ userId: USER_IDS[persona], hr: true });
+    expect(h.getWorkspace).toHaveBeenCalledWith({ userId: USER_IDS[persona], hr: true }, expect.any(Date), []);   // [] = no restricted role hidden from this caller
   });
 
   it('a hiring_manager gets a read-only workspace, with no draft seeding', async () => {
@@ -411,7 +411,7 @@ describe('GET /workspace', () => {
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ enabled: true, read_only: true });
     expect(h.ensureDraftPlansForOpenRoles).not.toHaveBeenCalled();
-    expect(h.getWorkspace).toHaveBeenCalledWith({ userId: 'U-HM', hr: false });
+    expect(h.getWorkspace).toHaveBeenCalledWith({ userId: 'U-HM', hr: false }, expect.any(Date), []);
   });
 
   it('a signed-in user whose persona is neither HR-tier nor hiring_manager (a token from before the "interviewer" persona was merged) is a 403 and nothing runs', async () => {

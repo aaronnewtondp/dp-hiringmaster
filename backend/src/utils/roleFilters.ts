@@ -17,6 +17,12 @@ export interface RoleFilterParams {
   priorities:       string[];
   statuses:         string[];
   roleIds:          string[];
+  /**
+   * Restricted roles the caller may not see (req.hiddenRoleIds, set via applyRoleVisibility). Not a user-facing filter: it is never
+   * parsed from the query string. A non-empty set counts as an ACTIVE filter (hasActiveFilters / roleIdsSubquery), otherwise the
+   * "no filter, skip the subquery" fast path would return the hidden role's rows.
+   */
+  hiddenRoleIds?:   string[];
 }
 
 // Query params arrive as a single string when exactly one value is
@@ -40,26 +46,35 @@ export function parseRoleFilters(query: Record<string, unknown>): RoleFilterPara
   };
 }
 
-// A Hiring Manager's view is locked to their own role(s) for every metric on
-// a page, not just an optional filter they could otherwise pick or clear —
-// enforced here (shared by every route that needs this lock, so it can
-// never be applied in one place and forgotten in another) rather than left
-// to each caller to remember. Mutates filters.roleIds in place to a
-// sentinel, unmatchable id when the HM owns no roles at all — leaving it
-// empty would make roleIdsSubquery/buildRoleFilterSql treat it as "no
-// filter," i.e. everyone's data.
-export async function applyHiringManagerRoleLock(filters: RoleFilterParams, user: JwtPayload): Promise<void> {
+// What the caller may see of roles, for every metric on a page, enforced here (shared by every route that needs it, so it can
+// never be applied in one place and forgotten in another) rather than left to each caller to remember:
+//  1. Restricted roles (roles.is_restricted): the ids in `hidden` (req.hiddenRoleIds) are excluded from every query built from
+//     these filters, whatever the persona. Stored on filters.hiddenRoleIds and appended by buildRoleFilterSql / roleIdsSubquery.
+//     (An empty set leaves the field unset, so the unfiltered path is exactly what it was.)
+//  2. A Hiring Manager is locked to their own role(s), not just an optional filter they could pick or clear. Mutates
+//     filters.roleIds in place to a sentinel, unmatchable id when the HM owns no (visible) roles at all — leaving it empty would
+//     make roleIdsSubquery/buildRoleFilterSql treat it as "no filter," i.e. everyone's data. A restricted role the HM is named on
+//     but not allow-listed for is not "their own": it drops out of the lock too.
+export async function applyRoleVisibility(filters: RoleFilterParams, user: JwtPayload, hidden: readonly string[] = []): Promise<void> {
+  filters.hiddenRoleIds = hidden.length ? [...hidden] : undefined;
   if (user.persona !== 'hiring_manager') return;
   const ownRoles = await query<{ id: string }>(
     `SELECT id FROM roles WHERE ${namedHiringManagerSql('hiring_manager_name', '$1')}`,
     [user.name]
   );
-  filters.roleIds = ownRoles.length ? ownRoles.map(r => r.id) : ['__no_roles_owned__'];
+  const own = ownRoles.map(r => r.id).filter(id => !hidden.includes(id));
+  filters.roleIds = own.length ? own : ['__no_roles_owned__'];
+}
+
+// The original name, kept working: the Hiring-Manager lock alone (it keeps whatever hidden set the filters already carry).
+export async function applyHiringManagerRoleLock(filters: RoleFilterParams, user: JwtPayload): Promise<void> {
+  await applyRoleVisibility(filters, user, filters.hiddenRoleIds ?? []);
 }
 
 export function hasActiveFilters(f: RoleFilterParams): boolean {
   return f.departments.length > 0 || f.locations.length > 0 || f.recruitmentModes.length > 0
-    || f.priorities.length > 0 || f.statuses.length > 0 || f.roleIds.length > 0;
+    || f.priorities.length > 0 || f.statuses.length > 0 || f.roleIds.length > 0
+    || (f.hiddenRoleIds?.length ?? 0) > 0;
 }
 
 // Builds a WHERE-clause fragment (leading " AND ...", ready to append) for a
@@ -72,6 +87,7 @@ export function buildRoleFilterSql(f: RoleFilterParams, paramOffset: number): { 
   let i = paramOffset;
 
   if (f.roleIds.length)          { clauses.push(`r.id = ANY($${i++})`); params.push(f.roleIds); }
+  if (f.hiddenRoleIds?.length)   { clauses.push(`r.id <> ALL($${i++}::text[])`); params.push(f.hiddenRoleIds); }
   if (f.departments.length)      { clauses.push(`r.department = ANY($${i++})`); params.push(f.departments); }
   if (f.priorities.length)       { clauses.push(`r.priority = ANY($${i++})`); params.push(f.priorities); }
   if (f.statuses.length)         { clauses.push(`r.status = ANY($${i++})`); params.push(f.statuses); }

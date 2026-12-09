@@ -58,6 +58,8 @@ export interface Role {
   jd_drive_link?:           string;
   social_jd_drive_link?:    string;
   jd_source?:               'generated' | 'manual';
+  /** True only for a role limited to an allow-list; the API returns it only to people on that list (everyone else never receives the role at all). Set by SQL, never from the UI. */
+  is_restricted?:           boolean;
   portfolio_analysis_enabled?: boolean;
   // Which review a role with portfolio review enabled gets: the designer portfolio (default) or the Head of Marketing work samples.
   portfolio_review_kind?:   PortfolioReviewKind;
