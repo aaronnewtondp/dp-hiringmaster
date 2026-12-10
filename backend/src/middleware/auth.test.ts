@@ -124,6 +124,33 @@ describe('stripRestrictedFields', () => {
   });
 });
 
+describe('stripRestrictedFields: role screening stays with HR-tier', () => {
+  const app = {
+    id: 'A1', ctc_band: '35-55', role_screening: { status: 'completed' }, role_screening_profile: 'b2b_sales_leader',
+    score_red_flags: ['Thin pipeline', 'Role screening: Not-hiring match: x'],
+    score_summary: 'Strong sales. Role screening: HR screen: fail; adjustment -2. Portfolio review: 6/10.',
+  };
+  it.each(['hiring_manager'] as Persona[])('removes the verdicts, the profile and the derived lines for %s, even as the role\'s named manager (canSeeComp true)', (persona) => {
+    for (const canSee of [true, false]) {
+      const r = stripRestrictedFields(app, persona, canSee) as Record<string, unknown>;
+      expect(r).not.toHaveProperty('role_screening');
+      expect(r).not.toHaveProperty('role_screening_profile');
+      expect(r.score_red_flags).toEqual(['Thin pipeline']);
+      expect(r.score_summary).toBe('Strong sales. Portfolio review: 6/10.');
+    }
+  });
+  it.each(['hr_recruiter', 'leadership', 'super_admin'] as Persona[])('leaves everything for %s', (persona) => {
+    expect(stripRestrictedFields(app, persona)).toEqual(app);
+  });
+  it('does not mutate its input and passes an object without screening through untouched', () => {
+    const copy = JSON.parse(JSON.stringify(app));
+    stripRestrictedFields(app, 'hiring_manager', true);
+    expect(app).toEqual(copy);
+    const plain = { id: 'A2', score_red_flags: ['x'] };
+    expect(stripRestrictedFields(plain, 'hiring_manager', true)).toBe(plain);
+  });
+});
+
 describe('isSmokeAccount', () => {
   it('is true only for an address on the reserved hms-smoke.invalid domain', () => {
     expect(isSmokeAccount('smoke.leadership@hms-smoke.invalid')).toBe(true);

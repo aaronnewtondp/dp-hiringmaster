@@ -218,6 +218,9 @@ export interface Application {
   portfolio_analysis_error?:   string | null;
   score_portfolio?:            number | null;
   score_portfolio_note?:       string | null;
+  // Role screening (roles with a screening profile, today VP - B2B Sales). null/absent for every other role.
+  role_screening?:             RoleScreeningResult | null;
+  role_screening_profile?:     string | null;
 
   // HR notes
   hr_recruiter_summary?:       string;
@@ -646,4 +649,55 @@ export interface PortfolioReviewResponse {
   score: number | null;
   note: string | null;
   analysis: PortfolioAnalysis | null;
+}
+
+
+// ─── Role screening (applications.role_screening, written by backend/src/services/roleScreening; see its types.ts) ───
+export type ScreeningVerdict = 'PASS' | 'FLAG' | 'FAIL';
+export type ScreeningQuestionKey = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6';
+export type NotHiringVerdict = 'hit' | 'no_hit' | 'unclear';
+export type HrScreenResult = 'pass_to_mansi' | 'review' | 'fail' | 'incomplete';
+export type RoleScreeningStatus = 'completed' | 'failed' | 'pending' | 'needs_review';
+
+export interface RoleScreeningQuestion {
+  key: ScreeningQuestionKey;
+  question: string;
+  hrQuestions: number[];
+  gating: boolean;
+  verdict: ScreeningVerdict;
+  reason: string;
+  penalty: number;
+  countedUnder?: string;
+  byCode?: boolean;
+}
+export interface RoleScreeningNotHiring {
+  id: string;
+  label: string;
+  verdict: NotHiringVerdict;
+  evidence?: string;
+  reason?: string;
+  penalty: number;
+  countedUnder?: string;
+}
+export interface RoleScreeningCap { id: string; max: number; reason: string }
+export interface RoleScreeningResult {
+  version: number;
+  profile: string;
+  status: RoleScreeningStatus;
+  model: string | null;
+  computedAt: string;
+  base: number | null;
+  adjustment: number;
+  final: number | null;
+  caps: RoleScreeningCap[];
+  capLowered: boolean;
+  questions: RoleScreeningQuestion[];
+  notHiring: RoleScreeningNotHiring[];
+  redFlags: string[];
+  hrScreenResult: HrScreenResult;
+  missingQuestions: ScreeningQuestionKey[];
+  resumeRead: boolean;
+  message?: string;
+  lastError?: { message: string; at: string };
+  openQuestions?: string[];
 }

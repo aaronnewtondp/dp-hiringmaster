@@ -1,5 +1,6 @@
 import { Application, PortfolioReviewKind, PortfolioStatus } from '../types/index.ts';
 import InfoTooltip from './shared/InfoTooltip.tsx';
+import { NotHiringCheck, RoleScreeningAdjustments } from './RoleScreeningParts.tsx';
 import PortfolioReviewCard, { isNotQueued, reviewKindOf, usePortfolioReview } from './PortfolioReviewCard.tsx';
 
 const scoreColor = (s?: number | null) => {
@@ -123,6 +124,9 @@ export default function ResumeIQPanel({ app }: { app: Application }) {
           </tbody>
         </table>
       </div>
+
+      <RoleScreeningAdjustments app={app} />
+      <NotHiringCheck app={app} />
 
       {/* Strengths + Red flags */}
       <div className="grid grid-cols-2 gap-3 mt-3">

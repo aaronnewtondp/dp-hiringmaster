@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, queryOne, transaction } from '../db/index.js';
 import { authenticate, requireHR, isHRTier, canSeeCompForRole, stripRestrictedFields } from '../middleware/auth.js';
 import { Role, STAGE_ORDER } from '../types/index.js';
-import { generateJdContent } from '../services/jdContent.js';
+import { generateJdContent, type JdContent } from '../services/jdContent.js';
 import { renderLongFormJd } from '../services/pdf/longFormJd.js';
 import { renderSocialJd } from '../services/pdf/socialJd.js';
 import { renderRoleClosureSummary } from '../services/pdf/roleClosureSummary.js';
@@ -34,6 +34,7 @@ router.use(authenticate);
 export const HR_ONLY_ID_ROUTES: ReadonlySet<string> = new Set([
   'DELETE /:id',
   'POST /:id/regenerate-jd',
+  'POST /:id/rerender-jd',
   'GET /:id/comp-benchmark',
 ]);
 router.param('id', (req: Request, res: Response, next, id: string) => {
@@ -384,6 +385,77 @@ router.post('/:id/regenerate-jd', requireHR, async (req: Request, res: Response)
   }
 
   const jdGeneration = await generateAndSaveJd(role);
+  res.json({ role: enrichRole(role), jdGeneration });
+});
+
+// ─── POST /api/roles/:id/rerender-jd — re-render BOTH JD PDFs from the STORED generated_jd_content, with no model call. For a role whose
+// content was curated by hand (R0023) or whose layout / apply link changed: regenerate-jd would overwrite the curated content with a fresh
+// Claude draft, this never does. Same Drive rules as generation (a restricted role's files are shared with its allow-list only, neutral
+// names, restricted folder when configured). Awaited (no fire-and-forget); links are written only after both uploads succeeded.
+async function rerenderAndSaveJd(role: Role): Promise<JdGenerationResult> {
+  try {
+    const content = role.generated_jd_content as unknown as JdContent | null;
+    const restricted = (role as Role & { is_restricted?: boolean }).is_restricted === true;
+    let restrictedEmails: string[] | undefined;
+    let restrictedFolderId: string | undefined;
+    if (restricted) {
+      restrictedEmails = await allowListEmails(role.id);
+      if (restrictedEmails.length === 0) {
+        console.error(`[JD-Rerender] ${role.id} is restricted and has no active allow-listed user with an address — not rendering`);
+        return { generated: false, error: 'JD not rendered: this restricted role has no one to share it with' };
+      }
+      const restrictedFolder = process.env.DRIVE_RESTRICTED_JD_FOLDER_ID?.trim();
+      if (restrictedFolder) restrictedFolderId = restrictedFolder;
+      else console.warn(`[JD-Rerender] DRIVE_RESTRICTED_JD_FOLDER_ID is not set — ${role.id}'s JD goes to the standard folder (shared with the allow-list only)`);
+    }
+    const folderId = process.env.DRIVE_JD_FOLDER_ID;
+    if (!folderId) {
+      console.error(`[JD-Rerender] DRIVE_JD_FOLDER_ID not set — skipping upload for ${role.id}`);
+      return { generated: false, error: 'DRIVE_JD_FOLDER_ID not configured' };
+    }
+    const uploadFolderId = restrictedFolderId ?? folderId;
+    const [longFormBuffer, socialBuffer] = await Promise.all([renderLongFormJd(role, content!), renderSocialJd(role, content!)]);
+    const safeTitle = role.title.replace(/[^a-zA-Z0-9]+/g, '_');
+    const longFormName = restricted ? `DP_JD_${role.id}.pdf` : `DP_JD_${role.id}_${safeTitle}.pdf`;
+    const socialName = restricted ? `Social_${role.id}.pdf` : `Social_${role.id}_${safeTitle}.pdf`;
+    const uploadOptions = restrictedEmails ? { restrictedEmails } : undefined;
+    const [longFormUpload, socialUpload] = await Promise.all(
+      uploadOptions
+        ? [uploadJdPdf(longFormBuffer, longFormName, uploadFolderId, uploadOptions), uploadJdPdf(socialBuffer, socialName, uploadFolderId, uploadOptions)]
+        : [uploadJdPdf(longFormBuffer, longFormName, uploadFolderId), uploadJdPdf(socialBuffer, socialName, uploadFolderId)]
+    );
+    await query('UPDATE roles SET jd_drive_link=$1, social_jd_drive_link=$2 WHERE id=$3', [longFormUpload.webViewLink, socialUpload.webViewLink, role.id]);
+    await query(
+      `INSERT INTO activity_log (role_id, event_type, event_detail, performed_by_name)
+       VALUES ($1, 'JD Generated', $2, 'System')`,
+      [role.id, `Long-form + social JD re-rendered from the stored content for ${role.title}`]
+    );
+    role.jd_drive_link = longFormUpload.webViewLink;
+    role.social_jd_drive_link = socialUpload.webViewLink;
+    return { generated: true };
+  } catch (err) {
+    console.error(`[JD-Rerender] Re-render failed for ${role.id}:`, err);
+    return { generated: false, error: 'JD re-render failed' };
+  }
+}
+
+router.post('/:id/rerender-jd', requireHR, async (req: Request, res: Response) => {
+  const role = await queryOne<Role>('SELECT * FROM roles WHERE id = $1', [req.params.id]);
+  if (!role) { res.status(404).json({ error: 'Role not found' }); return; }
+  if (role.status !== 'Approved') {
+    res.status(400).json({ error: 'Only an Approved role has a JD to re-render.' });
+    return;
+  }
+  if (role.jd_source === 'manual') {
+    res.status(400).json({ error: "This role's long-form JD was manually provided and can't be re-rendered." });
+    return;
+  }
+  const stored = role.generated_jd_content as unknown;
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored) || Object.keys(stored).length === 0) {
+    res.status(400).json({ error: 'This role has no stored JD content to re-render. Use Regenerate JD instead.' });
+    return;
+  }
+  const jdGeneration = await rerenderAndSaveJd(role);
   res.json({ role: enrichRole(role), jdGeneration });
 });
 

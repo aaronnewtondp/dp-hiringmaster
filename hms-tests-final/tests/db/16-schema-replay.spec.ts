@@ -91,7 +91,7 @@ test.describe('the statement splitter the replay depends on', () => {
     expect(tail[0]).toMatch(/^ALTER TABLE candidates\s+ADD COLUMN IF NOT EXISTS current_ctc_fixed/);        // the patch history starts right after the original block
     // the widest portfolio status list is in the patch history (the file no longer ENDS with it: the plan-detailing block of PR #63 was appended after it)
     expect(tail.some(s => /^ALTER TABLE applications ADD CONSTRAINT applications_portfolio_status_check[\s\S]*'unreviewable'\)\)$/.test(s))).toBe(true);
-    expect(tail[tail.length - 1]).toMatch(/^CREATE TRIGGER sourcing_companies_updated_at /);                   // the file currently ends with the plan-detailing block
+    expect(tail[tail.length - 1]).toMatch(/^ALTER TABLE applications ADD COLUMN IF NOT EXISTS role_screening JSONB$/);   // the file currently ends with the role-screening block (the pin was stale since the restricted-roles block; update it when a block is appended)
     expect(tail.some(s => /^CREATE OR REPLACE FUNCTION format_seq_id/.test(s) && s.includes('$$ LANGUAGE SQL'))).toBe(true);   // a function body stays ONE statement
     expect(tail.every(s => !s.startsWith('--') && s.length > 0)).toBe(true);
     const seed = splitSqlStatements(seedSql());
@@ -227,6 +227,7 @@ test.describe('Schema replay: schema.sql + seed.sql on an empty database', () =>
       { name: 'applications_status_check', table: 'applications', values: ['Active', 'Closed', 'Hold for Future', 'Joined', 'Rejected', 'Withdrawn'] },
       { name: 'applications_portfolio_status_check', table: 'applications', values: ['completed', 'failed', 'inaccessible', 'no_portfolio', 'pending', 'running', 'unreviewable'] },
       { name: 'roles_portfolio_review_kind_check', table: 'roles', values: ['design_portfolio', 'marketing_work'] },
+      { name: 'roles_screening_profile_check', table: 'roles', values: ['b2b_sales_leader'] },
       { name: 'roles_status_check', table: 'roles', values: ['Approved', 'Closed – Cancelled', 'Closed – Filled', 'Draft', 'Live – Sourcing', 'On Hold', 'Under Review'] },
       { name: 'roles_jd_source_check', table: 'roles', values: ['generated', 'manual'] },
       { name: 'users_persona_check', table: 'users', values: ['hiring_manager', 'hr_recruiter', 'leadership', 'super_admin'] },
@@ -436,6 +437,7 @@ test.describe('Schema replay: schema.sql + seed.sql on an empty database', () =>
           [`UPDATE users SET persona = 'interviewer' WHERE id = '${u.id}'`, 'users_persona_check'],
           [`UPDATE users SET auth_provider = 'password' WHERE id = '${u.id}'`, 'users_auth_provider_check'],
           [`UPDATE roles SET portfolio_review_kind = 'astrology' WHERE id = '${r.id}'`, 'roles_portfolio_review_kind_check'],
+          [`UPDATE roles SET screening_profile = 'astrology' WHERE id = '${r.id}'`, 'roles_screening_profile_check'],
         ]) {
           await db.query('SAVEPOINT s');
           await expect(db.query(sql), sql).rejects.toThrow(new RegExp(constraint));

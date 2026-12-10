@@ -224,7 +224,7 @@ router.get('/:id', async (req: Request, res: Response) => {
             c.parsed_skills, c.parsed_total_yoe, c.parsed_industries,
             c.expected_ctc AS candidate_expected_ctc,
             r.title AS role_title, r.priority AS role_priority, r.must_have_skills, r.ctc_band AS role_ctc_band,
-            r.hiring_manager_name,
+            r.hiring_manager_name, r.screening_profile AS role_screening_profile,
             ag.name AS agency_name
      FROM applications a
      JOIN candidates c ON c.id = a.candidate_id

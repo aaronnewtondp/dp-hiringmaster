@@ -106,6 +106,7 @@ const ID_ROUTES: Array<{ label: string; method: 'get' | 'post' | 'patch' | 'dele
   { label: 'PATCH /:id', method: 'patch', suffix: '', body: { title: 'Renamed', status: 'Approved' } },
   { label: 'DELETE /:id', method: 'delete', suffix: '' },
   { label: 'POST /:id/regenerate-jd', method: 'post', suffix: '/regenerate-jd' },
+  { label: 'POST /:id/rerender-jd', method: 'post', suffix: '/rerender-jd' },
   { label: 'GET /:id/edit-log', method: 'get', suffix: '/edit-log' },
   { label: 'GET /:id/activity', method: 'get', suffix: '/activity' },
   { label: 'GET /:id/pipeline', method: 'get', suffix: '/pipeline' },
@@ -430,5 +431,75 @@ describe('JD generation for a restricted role', () => {
       [expect.any(Buffer), 'DP_JD_R0001_Quality_Assurance_Engineer.pdf', 'folder-for-tests'],
       [expect.any(Buffer), 'Social_R0001_Quality_Assurance_Engineer.pdf', 'folder-for-tests'],
     ]);
+  });
+});
+
+// POST /:id/rerender-jd: both PDFs again from the STORED content, no model call (the curated content of R0023 must survive).
+describe('POST /:id/rerender-jd', () => {
+  const ALLOWED_EMAILS = [{ email: 'aaron@example.test' }, { email: 'mansi@example.test' }];
+  const STORED = { mustHaves: ['curated'], goodToHaves: [], keyResponsibilities: [], tags: [], whyJoinUs: [], socialAboutRole: [], socialAboutYou: [] };
+  const approvedRow = (id: string, extra: Record<string, unknown> = {}) => roleRow(id, { status: 'Approved', generated_jd_content: STORED, ...extra });
+
+  it('renders from the stored content with no model call, shares a restricted role with its allow-list only, neutral names, and writes only the two links', async () => {
+    programRole(approvedRow(HIDDEN));
+    fakeDb.when(SQL.allowList, ALLOWED_EMAILS);
+    const res = await api.post(`/api/roles/${HIDDEN}/rerender-jd`, { as: ALLOWED });
+    expect([res.status, res.body.jdGeneration]).toEqual([200, { generated: true }]);
+    expect(h.generateJdContent).not.toHaveBeenCalled();
+    expect(h.renderLongFormJd.mock.calls[0][1]).toEqual(STORED);
+    expect(h.renderSocialJd.mock.calls[0][1]).toEqual(STORED);
+    expect(h.uploadJdPdf.mock.calls.map(c => [c[1], c[3]])).toEqual([
+      ['DP_JD_R0023.pdf', { restrictedEmails: ['aaron@example.test', 'mansi@example.test'] }],
+      ['Social_R0023.pdf', { restrictedEmails: ['aaron@example.test', 'mansi@example.test'] }],
+    ]);
+    const writes = fakeDb.find(SQL.jdLinks);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].sql).not.toMatch(/generated_jd_content/);
+  });
+
+  it('an ordinary role uses the old three-argument upload and its title in the file name', async () => {
+    programRole(approvedRow(OPEN, { is_restricted: false }));
+    const res = await api.post(`/api/roles/${OPEN}/rerender-jd`, { as: 'hr_recruiter' });
+    expect([res.status, res.body.jdGeneration]).toEqual([200, { generated: true }]);
+    expect(fakeDb.find(SQL.allowList)).toEqual([]);
+    expect(h.uploadJdPdf.mock.calls.map(c => [...c])).toEqual([
+      [expect.any(Buffer), 'DP_JD_R0001_Quality_Assurance_Engineer.pdf', 'folder-for-tests'],
+      [expect.any(Buffer), 'Social_R0001_Quality_Assurance_Engineer.pdf', 'folder-for-tests'],
+    ]);
+  });
+
+  it('refuses a role with no stored content, a manual JD, and a role that is not Approved (nothing rendered or uploaded)', async () => {
+    for (const [extra, status] of [[{ generated_jd_content: null }, 400], [{ generated_jd_content: {} }, 400], [{ jd_source: 'manual' }, 400], [{ status: 'Draft' }, 400]] as Array<[Record<string, unknown>, number]>) {
+      programRole(approvedRow(OPEN, { is_restricted: false, ...extra }));
+      const res = await api.post(`/api/roles/${OPEN}/rerender-jd`, { as: 'hr_recruiter' });
+      expect(res.status).toBe(status);
+    }
+    expect(h.renderLongFormJd).not.toHaveBeenCalled();
+    expect(h.uploadJdPdf).not.toHaveBeenCalled();
+  });
+
+  it('a restricted role with nobody to share with renders and uploads nothing', async () => {
+    programRole(approvedRow(HIDDEN));
+    fakeDb.when(SQL.allowList, []);
+    const res = await api.post(`/api/roles/${HIDDEN}/rerender-jd`, { as: ALLOWED });
+    expect(res.body.jdGeneration.generated).toBe(false);
+    expect(h.renderLongFormJd).not.toHaveBeenCalled();
+    expect(h.uploadJdPdf).not.toHaveBeenCalled();
+  });
+
+  it('a failed upload leaves the links unwritten and reports the failure', async () => {
+    programRole(approvedRow(OPEN, { is_restricted: false }));
+    h.uploadJdPdf.mockRejectedValueOnce(new Error('drive down'));
+    const res = await api.post(`/api/roles/${OPEN}/rerender-jd`, { as: 'hr_recruiter' });
+    expect(res.body.jdGeneration.generated).toBe(false);
+    expect(fakeDb.find(SQL.jdLinks)).toEqual([]);
+  });
+
+  it('a non-HR persona gets 403 and an outsider on a hidden role gets the nonexistent-id 404', async () => {
+    programRole(approvedRow(HIDDEN));
+    expect((await api.post(`/api/roles/${HIDDEN}/rerender-jd`, { as: 'hiring_manager' })).status).toBe(403);
+    const hidden = await api.post(`/api/roles/${HIDDEN}/rerender-jd`, { as: 'hr_recruiter' });
+    expect([hidden.status, hidden.body]).toEqual([404, { error: 'Role not found' }]);
+    expect(h.renderLongFormJd).not.toHaveBeenCalled();
   });
 });

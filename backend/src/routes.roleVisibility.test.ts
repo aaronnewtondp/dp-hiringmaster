@@ -110,6 +110,7 @@ const VISIBILITY: Record<string, Entry> = {
   'POST /api/roles': NOT_DATA('creates a Draft role; is_restricted and the allow-list are never read from the body (pinned below and in roles.restricted.test.ts)'),
   'DELETE /api/roles/:id': g('role', id => ({ path: `/api/roles/${id}` })),
   'POST /api/roles/:id/regenerate-jd': g('role', id => ({ path: `/api/roles/${id}/regenerate-jd`, body: {} })),
+  'POST /api/roles/:id/rerender-jd': g('role', id => ({ path: `/api/roles/${id}/rerender-jd`, body: {} })),
   'PATCH /api/roles/:id': g('role', id => ({ path: `/api/roles/${id}`, body: { title: 'x' } })),
   'GET /api/roles/:id/edit-log': g('role', id => ({ path: `/api/roles/${id}/edit-log` })),
   'GET /api/roles/:id/activity': g('role', id => ({ path: `/api/roles/${id}/activity` })),
@@ -133,6 +134,7 @@ const VISIBILITY: Record<string, Entry> = {
   'GET /api/applications/:id': g('app', id => ({ path: `/api/applications/${id}` })),
   'GET /api/applications/:id/portfolio-analysis': g('app', id => ({ path: `/api/applications/${id}/portfolio-analysis` }), 'handler-checked'),
   'POST /api/applications/:id/portfolio-analysis': g('app', id => ({ path: `/api/applications/${id}/portfolio-analysis`, body: {} }), 'handler-checked'),
+  'POST /api/applications/:id/role-screening': g('app', id => ({ path: `/api/applications/${id}/role-screening`, body: {} }), 'handler-checked'),
   'POST /api/applications/:id/stage': g('app', id => ({ path: `/api/applications/${id}/stage`, body: { new_stage: 'Interview Round 1' } })),
   'POST /api/applications/:id/status': g('app', id => ({ path: `/api/applications/${id}/status`, body: { new_status: 'Hold for Future' } })),
   'POST /api/applications/:id/screening': g('app', id => ({ path: `/api/applications/${id}/screening`, body: { new_screening_status: 'HM Shortlisted' } })),
@@ -283,7 +285,7 @@ describe('every route of the app is classified for restricted roles', () => {
     const stale = documented.filter(k => !actual.includes(k));
     // A new route lands in `undocumented`: decide whether it is guarded (by id), list-filtered, not role data or secret-only, and add it above.
     expect({ undocumented, stale }).toEqual({ undocumented: [], stale: [] });
-    expect(actual).toHaveLength(112);
+    expect(actual).toHaveLength(114);
   });
 
   it('every classification carries what it needs (a reason for "not role data" / "no user", a request for a guarded route)', () => {

@@ -23,6 +23,7 @@ import AddReferenceCheckModal from '../components/AddReferenceCheckModal.tsx';
 import InfoTooltip from '../components/shared/InfoTooltip.tsx';
 import LinkToRoleModal from '../components/shared/LinkToRoleModal.tsx';
 import LinkifiedText from '../components/shared/LinkifiedText.tsx';
+import { HrScreenResultLine, QuestionVerdict } from '../components/RoleScreeningParts.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { canSubmitRoundFeedback } from '../utils/feedbackAccess.ts';
 import { isNamedHiringManager } from '../utils/hiringManagers.ts';
@@ -814,11 +815,13 @@ export default function CandidateDetail() {
                         {app.screening_answers && app.screening_answers.length > 0 && (
                           <div className="border-t border-gray-100 pt-3 mt-3">
                             <span className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Screening Answers</span>
+                            <HrScreenResultLine rs={app.role_screening} />
                             <div className="mt-2 legacy-space-y-2">
                               {app.screening_answers.map((qa, i) => (
                                 <div key={i} className="text-xs">
                                   <p className="text-gray-500 font-medium">{qa.question}</p>
                                   <p className="text-gray-700 mt-0.5 whitespace-pre-line break-words"><LinkifiedText text={qa.answer} /></p>
+                                  <QuestionVerdict app={app} question={qa.question} />
                                 </div>
                               ))}
                             </div>

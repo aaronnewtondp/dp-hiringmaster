@@ -33,6 +33,7 @@ export default function RoleDetail() {
   const [discarding, setDiscarding] = useState(false);
   const [downloadingSummary, setDownloadingSummary] = useState(false);
   const [regeneratingJd, setRegeneratingJd] = useState(false);
+  const [rerenderingJd, setRerenderingJd] = useState(false);
 
   const { data: roleData, isLoading: roleLoading } = useQuery<{ data: { role: Role } }>({
     queryKey: ['role', id],
@@ -133,6 +134,25 @@ export default function RoleDetail() {
       toast.error(msg || 'Failed to regenerate JD');
     }
     setRegeneratingJd(false);
+  };
+
+  // Re-render both JD PDFs from the STORED content (no model call): keeps hand-curated content, picks up a changed layout or apply link.
+  const handleRerenderJd = async () => {
+    setRerenderingJd(true);
+    try {
+      const res = await rolesApi.rerenderJd(id!);
+      const jdGeneration = res.data?.jdGeneration;
+      if (jdGeneration?.generated) {
+        toast.success('Long-form and social JD files re-rendered from the stored content');
+      } else {
+        toast.error(`JD re-render failed: ${jdGeneration?.error || 'Unknown error'}`);
+      }
+      qc.invalidateQueries({ queryKey: ['role', id] });
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      toast.error(msg || 'Failed to re-render JD');
+    }
+    setRerenderingJd(false);
   };
 
   const handleSaveNote = async () => {
@@ -396,7 +416,15 @@ export default function RoleDetail() {
             <p className="text-xs text-gray-400 text-right">Long-form JD manually provided — not system-generated or regenerable here.</p>
           )}
           {canHR && role.status === 'Approved' && role.jd_drive_link && role.jd_source !== 'manual' && (
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={handleRerenderJd}
+                disabled={rerenderingJd || regeneratingJd}
+                className="btn-secondary text-xs py-1.5 px-3"
+                title="Draws both JD PDFs again from the content already stored for this role (no new draft is written), then replaces the two links"
+              >
+                {rerenderingJd ? 'Re-rendering…' : 'Re-render JD files'}
+              </button>
               <button
                 onClick={handleRegenerateJd}
                 disabled={regeneratingJd}

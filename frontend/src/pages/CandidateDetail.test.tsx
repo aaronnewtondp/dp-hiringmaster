@@ -5,6 +5,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { REJECTION_REASONS, WITHDRAWAL_REASONS, OVER_BUDGET_SHORTLIST_REASONS } from '../types/index.ts';
+import { roleScreening, screeningAnswers } from '../test/roleScreeningFixtures.ts';
 import { candidate, detailApplication as application } from '../test/candidateDetailFixtures.ts';
 
 // The Candidate page, un-mocked except for the network and the heavy children (the ResumeIQ panel and the interview /
@@ -175,6 +176,23 @@ describe('Candidate page — the summary', () => {
     await show([application('A9001', { screening_answers: [{ question: 'Why this role?', answer: 'See https://work.example.test/portfolio for details' }] })]);
     expect(screen.getByText('Why this role?')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'https://work.example.test/portfolio' })).toHaveAttribute('href', 'https://work.example.test/portfolio');
+  });
+
+  it('shows a PASS/FLAG/FAIL verdict beside each screening question of a role with role screening, and the HR screen result', async () => {
+    await show([application('A9001', { screening_answers: screeningAnswers(), role_screening: roleScreening() })]);
+    const answers = screen.getByText('Screening Answers').parentElement as HTMLElement;
+    expect(within(answers).getByTestId('hr-screen-result')).toHaveTextContent('HR screen result:Fail');
+    expect(['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].map(k => within(answers).getAllByTestId(`verdict-${k}`)[0].textContent?.slice(0, 4)))
+      .toEqual(['PASS', 'FLAG', 'FAIL', 'PASS', 'PASS', 'PASS']);
+    expect(within(answers).queryAllByTestId(/^verdict-/)).toHaveLength(7);   // F1's second question shares F1's chip; the qualifications question gets none
+    expect(within(answers).getAllByTestId('verdict-F1')).toHaveLength(2);
+    expect(within(answers).getByText('(part of F1)')).toBeInTheDocument();
+  });
+
+  it('shows no verdict chips or result line for a role without role screening', async () => {
+    await show([application('A9001', { screening_answers: screeningAnswers(), role_screening: null })]);
+    expect(screen.queryAllByTestId(/^verdict-/)).toHaveLength(0);
+    expect(screen.queryByTestId('hr-screen-result')).not.toBeInTheDocument();
   });
 
   it('flags a failed rejection e-mail, and a sent one', async () => {

@@ -58,6 +58,8 @@ export interface Role {
   portfolio_analysis_enabled?: boolean;
   // Which review a role with portfolio_analysis_enabled gets (default design_portfolio; R019 is marketing_work). See services/portfolio/profiles.ts.
   portfolio_review_kind?:   'design_portfolio' | 'marketing_work';
+  // Role-specific screening on top of ResumeIQ (answer key + not-hiring list). SQL-only, never set by the API. See services/roleScreening/.
+  screening_profile?:       'b2b_sales_leader' | null;
   whatsapp_forward_link?:   string;
   referral_message_link?:   string;
   approval_summary_link?:   string;
@@ -188,6 +190,8 @@ export interface Application {
   portfolio_urls?:              Array<{ url: string; host: string; platform: string; handler?: string }> | null;
   portfolio_analysis_status?:   'pending' | 'running' | 'completed' | 'failed' | 'no_portfolio' | 'inaccessible' | 'unreviewable' | null;
   portfolio_analysis_error?:    string | null;
+  // Versioned result of the role-specific screening (services/roleScreening/types.ts RoleScreeningResult); NULL until it has run.
+  role_screening?:              Record<string, unknown> | null;
   portfolio_started_at?:        string | null;
   portfolio_analyzed_at?:       string | null;
   score_portfolio?:             number | null;

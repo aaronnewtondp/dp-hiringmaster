@@ -4,6 +4,7 @@ import { priorityBucketFromScore } from '../resumeIQ.js';
 import { computeAvg } from './rubric.js';
 import { PortfolioAnalysisResult } from './types.js';
 import { jsonbSafeStringify } from './text.js';
+import { applyStoredScreening } from '../roleScreening/scoring.js';
 
 // Writes the portfolio review into the application: the 9th ResumeIQ
 // dimension, the recomputed average (and everything derived from it), the
@@ -49,7 +50,8 @@ export async function applyPortfolioOutcome(
     // One statement for both ways of writing the average, so 'always' stays exactly as it was. `portfolioScore` is null when the
     // average is the candidate's own (nothing folded in).
     const writeAverage = async (portfolioScore: number | null, summaryLine: string | undefined, flagsFromReview: string[]): Promise<number> => {
-      const value = computeAvg(base as number[], portfolioScore);
+      // A role with a completed role screening keeps its adjustment and caps when the average is recomputed here (null for every other role: unchanged).
+      const value = applyStoredScreening(computeAvg(base as number[], portfolioScore), app.role_screening);
       const baseSummary = String(app.score_summary || '').split(SUMMARY_MARK)[0].trim();
       const summary = summaryLine ? `${baseSummary}${SUMMARY_MARK}${summaryLine}` : baseSummary;
       const keptFlags = ((app.score_red_flags as string[] | null) || []).filter(f => !f.startsWith(FLAG_PREFIX));
