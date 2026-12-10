@@ -284,6 +284,7 @@ const ROWS: Row[] = [
   ['rolesApi.filterOptions', () => rolesApi.filterOptions(), { method: 'get', url: '/roles/filter-options' }],
   ['rolesApi.closureSummaryPdf', () => rolesApi.closureSummaryPdf('R001'), { method: 'get', url: '/roles/R001/closure-summary.pdf', responseType: 'blob' }],
   ['rolesApi.regenerateJd', () => rolesApi.regenerateJd('R001'), { method: 'post', url: '/roles/R001/regenerate-jd', body: {} }],
+  ['rolesApi.rerenderJd', () => rolesApi.rerenderJd('R001'), { method: 'post', url: '/roles/R001/rerender-jd', body: {} }],
   // candidatesApi
   ['candidatesApi.list', () => candidatesApi.list({ q: 'x' }), { method: 'get', url: '/candidates', params: { q: 'x' } }],
   ['candidatesApi.get', () => candidatesApi.get('C0001'), { method: 'get', url: '/candidates/C0001' }],
@@ -306,6 +307,7 @@ const ROWS: Row[] = [
   ['applicationsApi.setFounderFlag (clear)', () => applicationsApi.setFounderFlag('A0001', false), { method: 'post', url: '/applications/A0001/founder-flag', body: { set: false } }],
   ['applicationsApi.retryScoring', () => applicationsApi.retryScoring('A0001'), { method: 'post', url: '/applications/A0001/retry-scoring', body: {} }],
   ['applicationsApi.portfolioReview', () => applicationsApi.portfolioReview('A0001'), { method: 'get', url: '/applications/A0001/portfolio-analysis' }],
+  ['applicationsApi.rerunRoleScreening', () => applicationsApi.rerunRoleScreening('A0001'), { method: 'post', url: '/applications/A0001/role-screening', body: {} }],
   ['applicationsApi.rerunPortfolio', () => applicationsApi.rerunPortfolio('A0001'), { method: 'post', url: '/applications/A0001/portfolio-analysis', body: {} }],
   // interviewsApi
   ['interviewsApi.list', () => interviewsApi.list('A0001'), { method: 'get', url: '/interviews', params: { application_id: 'A0001' } }],

@@ -515,6 +515,25 @@ const GROUPS: Array<{ title: string; gated?: 'sourcing'; sections: Section[] }> 
         ),
       },
       {
+        id: 'role-screening',
+        question: 'What is role screening (VP - B2B Sales)?',
+        answer: (
+          <>
+            <p>Some roles carry extra checks on top of the normal ResumeIQ score. Today that is the VP - B2B Sales role. When a candidate applies, ResumeIQ scores the resume as usual, then
+            compares the six role questions on the application form with the hiring guide's answer key and checks the resume and answers against the guide's "Who we're not hiring" list.
+            The result changes the score: each gating question that is a <strong>Flag</strong> or a <strong>Fail</strong> takes points off, a confirmed not-hiring item takes more, and a
+            Fail or a core not-hiring hit caps the score at 4 (two or more Flags cap it at 6.5). The travel question is not part of the Flag gate, but answering "Up to 25%" is a Fail (the role is heavy travel) and counts like any other Fail.</p>
+            <p className="mt-2">On the candidate's page, every screening question shows a <strong>PASS</strong>, <strong>FLAG</strong> or <strong>FAIL</strong> chip with a one-line reason and
+            the guide's key under "Guide answer key", with an overall <strong>HR screen result</strong> above the answers: Pass to Mansi (no Fail and every gating question a Pass), Needs HR review
+            (no Fail, some Flag) or Fail. The ResumeIQ panel adds <strong>Role screening adjustments</strong> (score before screening, each deduction, caps, final score) and a
+            <strong> Not-hiring check</strong> with the quote behind each hit and the items that could not be verified (no deduction: check them by hand). Two or more pre-call red flags
+            mean the candidate goes to Mansi before the HR call. Blank answers and a question missing from the application are never held against the candidate.</p>
+            <p className="mt-2">HR/Admin, Leadership and Super Admin can press <strong>Re-run role screening</strong> to evaluate again (it is also the way to screen applications created before the
+            feature). If a run fails, or the text looks aimed at the AI reviewer, no adjustment is applied and the panel says so; an earlier result stays in place. A person decides every outcome.</p>
+          </>
+        ),
+      },
+      {
         id: 'jd-gen',
         question: 'Where do generated job descriptions come from?',
         answer: (

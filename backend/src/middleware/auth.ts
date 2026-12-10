@@ -235,11 +235,31 @@ export function stripRestrictedFields<T extends Record<string, unknown>>(
     'current_ctc_fixed', 'current_ctc_variable', 'current_esops', 'expected_ctc', 'ectc',
     'candidate_ctc_fixed', 'candidate_ctc_variable', 'candidate_expected_ctc',
   ];
-  if (canSeeComp) return obj;
+  // Role screening (2026-12): the per-question PASS/FLAG/FAIL verdicts, the not-hiring check and the answer key are the HR screen's output, kept for
+  // HR-tier (the guide calls it "HR screen (for HR)"). Unlike compensation this does NOT depend on being the role's named Hiring Manager.
+  // The two derived lines it wrote into the shared fields ("Role screening: ..." red flags and the summary note) go with it; the score stays.
+  const screening = isHRTier(persona) ? obj : withoutRoleScreening(obj);
+  if (canSeeComp) return screening;
 
-  const filtered = { ...obj };
+  const filtered = { ...screening };
   for (const field of RESTRICTED_FIELDS) {
     delete filtered[field];
   }
   return filtered;
+}
+
+const ROLE_SCREENING_FLAG_PREFIX = 'Role screening: ';
+function withoutRoleScreening<T extends Record<string, unknown>>(obj: T): T {
+  const has = 'role_screening' in obj || 'role_screening_profile' in obj;
+  const flags = obj.score_red_flags;
+  const summary = obj.score_summary;
+  const flagsDirty = Array.isArray(flags) && flags.some(f => typeof f === 'string' && f.startsWith(ROLE_SCREENING_FLAG_PREFIX));
+  const summaryDirty = typeof summary === 'string' && summary.includes(' Role screening: ');
+  if (!has && !flagsDirty && !summaryDirty) return obj;
+  const out: Record<string, unknown> = { ...obj };
+  delete out.role_screening;
+  delete out.role_screening_profile;
+  if (flagsDirty) out.score_red_flags = (flags as unknown[]).filter(f => !(typeof f === 'string' && f.startsWith(ROLE_SCREENING_FLAG_PREFIX)));
+  if (summaryDirty) out.score_summary = (summary as string).replace(/ Role screening: [\s\S]*?(?= Portfolio review: |$)/, '');
+  return out as T;
 }

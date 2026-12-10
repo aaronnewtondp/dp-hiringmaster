@@ -71,6 +71,7 @@ const GATES: Record<string, Gate> = {
   'POST /api/roles': 'handler',                       // HR-tier creates, a hiring_manager requests (a Draft); see roles.patch.test.ts
   'DELETE /api/roles/:id': 'hr',
   'POST /api/roles/:id/regenerate-jd': 'hr',
+  'POST /api/roles/:id/rerender-jd': 'hr',
   'PATCH /api/roles/:id': 'handler',                  // HR-tier only, decided in the handler after the role is found
   'GET /api/roles/:id/edit-log': 'any',
   'GET /api/roles/:id/activity': 'any',
@@ -92,6 +93,7 @@ const GATES: Record<string, Gate> = {
   'GET /api/applications/:id': 'any',
   'GET /api/applications/:id/portfolio-analysis': 'any',
   'POST /api/applications/:id/portfolio-analysis': 'hr',
+  'POST /api/applications/:id/role-screening': 'hr',
   'POST /api/applications/:id/stage': 'handler',      // shortlisting is open to every persona, every other move is HR-tier
   'POST /api/applications/:id/status': 'handler',
   'POST /api/applications/:id/screening': 'handler',
@@ -226,7 +228,7 @@ describe('the route table is exactly the documented one', () => {
     const stale = documented.filter(k => !actual.includes(k));
     // A new route lands in `undocumented`: decide who may call it, add it to GATES, and (unless it is public) give it authenticate.
     expect({ undocumented, stale }).toEqual({ undocumented: [], stale: [] });
-    expect(actual).toHaveLength(112);   // 90 + the 21 plan-detailing routes + the ResumeIQ scoring backfill
+    expect(actual).toHaveLength(114);   // 90 + the 21 plan-detailing routes + the ResumeIQ scoring backfill + POST /roles/:id/rerender-jd + POST /applications/:id/role-screening
   });
 
   it('apart from routes and routers the app holds only the documented middleware, in this order — a plain app.use(path, handler) would answer outside the table above', () => {

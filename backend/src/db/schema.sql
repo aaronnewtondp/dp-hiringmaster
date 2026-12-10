@@ -1412,3 +1412,16 @@ CREATE TABLE IF NOT EXISTS role_access (
 );
 CREATE INDEX IF NOT EXISTS idx_role_access_user ON role_access(user_id);
 ALTER TABLE role_access ENABLE ROW LEVEL SECURITY;
+
+-- ─── Role screening (2026-12, R0023 VP - B2B Sales) ──────────────────────────────────────────────────────────────────
+-- roles.screening_profile names a ROLE-SPECIFIC screening that runs on top of the normal ResumeIQ score: an answer key for
+-- the form's screening questions plus a "who we are not hiring" negative-marking list ('b2b_sales_leader' is the only one
+-- today). NULL = no role screening, behaviour exactly as before. Set by SQL only (like portfolio_review_kind): no API accepts it.
+-- applications.role_screening holds the versioned result (verdict per question, not-hiring hits, adjustment, caps, final score);
+-- NULL until the screening has run. Additive and inert: nothing reads either column for a role without a profile.
+-- Production order: apply this BEFORE deploying the code (it reads roles.screening_profile on the scoring path).
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS screening_profile TEXT;
+ALTER TABLE roles DROP CONSTRAINT IF EXISTS roles_screening_profile_check;
+ALTER TABLE roles ADD CONSTRAINT roles_screening_profile_check
+  CHECK (screening_profile IS NULL OR screening_profile IN ('b2b_sales_leader'));
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS role_screening JSONB;

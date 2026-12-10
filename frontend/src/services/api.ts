@@ -65,6 +65,7 @@ export const rolesApi = {
   // back a real Blob instead of trying (and failing) to parse it as JSON/text.
   closureSummaryPdf: (id: string)                  => api.get(`/roles/${id}/closure-summary.pdf`, { responseType: 'blob' }),
   regenerateJd:  (id: string)                       => api.post(`/roles/${id}/regenerate-jd`, {}),
+  rerenderJd:    (id: string)                       => api.post(`/roles/${id}/rerender-jd`, {}),
 };
 
 export const candidatesApi = {
@@ -100,6 +101,7 @@ export const applicationsApi = {
   retryScoring:    (id: string)                       => api.post(`/applications/${id}/retry-scoring`, {}),
   portfolioReview: (id: string)                       => api.get(`/applications/${id}/portfolio-analysis`),
   rerunPortfolio:  (id: string)                       => api.post(`/applications/${id}/portfolio-analysis`, {}),
+  rerunRoleScreening: (id: string)                    => api.post(`/applications/${id}/role-screening`, {}),
 };
 
 export const interviewsApi = {

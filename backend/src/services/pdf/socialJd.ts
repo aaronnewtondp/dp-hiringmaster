@@ -28,8 +28,9 @@ import {
   SOCIAL_COLORS as C,
   SOCIAL_HOOK_MUTED, SOCIAL_HOOK_PUNCH, SOCIAL_INTRO_FACT, SOCIAL_INTRO_ASK,
   SOCIAL_NOW_HIRING, SOCIAL_ROLE_EYEBROW, SOCIAL_COL_HEADINGS, SOCIAL_CTA_TEXT,
-  SOCIAL_YOU_ARE_HERE, SOCIAL_APPLY_URL,
+  SOCIAL_YOU_ARE_HERE,
 } from './theme.js';
+import { applyUrlsFor } from './applyUrls.js';
 import {
   FontKey, FONT_METRICS, Measure, baselineInLine,
   PAGE_W, PAGE_H, MARGIN, CONTENT_W, CTA_TOP, CTA_H, HERO_MAX_BOTTOM, GEO, COL_X, COLS,
@@ -322,19 +323,20 @@ export async function renderSocialJd(role: Role, content: JdContent): Promise<Bu
   });
 
   // ── Apply bar (the whole bar is the link) ──────────────────────────────────
+  const applyUrl = applyUrlsFor(role.id).social;
   rect(0, CTA_TOP, PAGE_W, CTA_H, C.tealLt);
   const ctaMid = CTA_TOP + CTA_H / 2;
   text(SOCIAL_CTA_TEXT, MARGIN, ctaMid - (1.2 * 32) / 2 + FONT_METRICS.figXBold.asc * 32, 'figXBold', 32, C.navy, { spacing: -0.025 * 32 });
   {
     const R = 19, cx = MARGIN + CONTENT_W - R;
-    const urlText = SOCIAL_APPLY_URL.replace(/^https?:\/\//, '');
+    const urlText = applyUrl.replace(/^https?:\/\//, '');
     text(urlText, cx - R - 13, ctaMid - (1.3 * 20.8) / 2 + FONT_METRICS.monoSemi.asc * 20.8, 'monoSemi', 20.8, C.navy, { align: 'right', spacing: -0.02 * 20.8 });
     doc.fillColor(C.navy, 1).circle(cx, ctaMid, R).fill();
     doc.lineWidth(2.2).lineCap('round').lineJoin('round').strokeColor(C.tealLt, 1)
       .moveTo(cx - 7, ctaMid).lineTo(cx + 7, ctaMid).stroke()
       .moveTo(cx + 2.5, ctaMid - 4.7).lineTo(cx + 7, ctaMid).lineTo(cx + 2.5, ctaMid + 4.7).stroke();
   }
-  doc.link(0, CTA_TOP, PAGE_W, CTA_H, SOCIAL_APPLY_URL);
+  doc.link(0, CTA_TOP, PAGE_W, CTA_H, applyUrl);
 
   doc.end();
   return done;

@@ -15,6 +15,7 @@ const rolesGet = vi.fn();
 const rolesUpdate = vi.fn();
 const rolesRemove = vi.fn();
 const regenerateJd = vi.fn();
+const rerenderJd = vi.fn();
 const closureSummaryPdf = vi.fn();
 const pipeline = vi.fn();
 const activity = vi.fn();
@@ -25,6 +26,7 @@ vi.mock('../services/api.ts', () => ({
     update: (id: string, d: Record<string, unknown>) => rolesUpdate(id, d),
     remove: (id: string) => rolesRemove(id),
     regenerateJd: (id: string) => regenerateJd(id),
+    rerenderJd: (id: string) => rerenderJd(id),
     closureSummaryPdf: (id: string) => closureSummaryPdf(id),
     pipeline: (id: string) => pipeline(id),
     activity: (id: string) => activity(id),
@@ -94,7 +96,7 @@ const serverError = (message?: string) => Object.assign(new Error('Request faile
 
 beforeEach(() => {
   live.length = 0;
-  for (const m of [rolesGet, rolesUpdate, rolesRemove, regenerateJd, closureSummaryPdf, pipeline, activity, plan]) m.mockReset();
+  for (const m of [rolesGet, rolesUpdate, rolesRemove, regenerateJd, rerenderJd, closureSummaryPdf, pipeline, activity, plan]) m.mockReset();
   for (const m of [toast, toast.success, toast.error]) vi.mocked(m).mockReset();
   sessionStorage.clear();
   auth.persona = 'hr_recruiter';
@@ -491,6 +493,49 @@ describe('RoleDetail — regenerating the JD', () => {
     expect(regenerateJd).toHaveBeenCalledTimes(1);
     await act(async () => { d.resolve({ data: { jdGeneration: { generated: true } } }); });
     await waitFor(() => expect(button('Regenerate JD')).not.toBeDisabled());
+  });
+});
+
+describe('RoleDetail — re-rendering the JD files', () => {
+  beforeEach(() => { serverRole = role({ status: 'Approved' }); });
+  const rerender = async () => { mount(); fireEvent.click(await screen.findByRole('button', { name: 'Re-render JD files' })); };
+
+  it('asks for this role\'s files again, says so, and re-reads the role so the new links show', async () => {
+    rerenderJd.mockResolvedValue({ data: { jdGeneration: { generated: true } } });
+    await rerender();
+    await waitFor(() => expect(rerenderJd).toHaveBeenCalledWith(ID));
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Long-form and social JD files re-rendered from the stored content'));
+    expect(regenerateJd).not.toHaveBeenCalled();
+    await waitFor(() => expect(rolesGet.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('a failure says why, and a refused request shows the server\'s message or "Failed to re-render JD"', async () => {
+    rerenderJd.mockResolvedValueOnce({ data: { jdGeneration: { generated: false, error: 'Drive down' } } });
+    await rerender();
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('JD re-render failed: Drive down'));
+    rerenderJd.mockImplementationOnce(async () => { throw serverError('No stored JD content'); });
+    fireEvent.click(screen.getByRole('button', { name: 'Re-render JD files' }));
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('No stored JD content'));
+    rerenderJd.mockImplementationOnce(async () => { throw serverError(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Re-render JD files' }));
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenLastCalledWith('Failed to re-render JD'));
+    expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
+  });
+
+  it('is shown with the same rules as Regenerate JD: HR-tier, Approved, a generated JD (never a manual one, never a Hiring Manager)', async () => {
+    for (const [persona, over, shown] of [
+      ['hr_recruiter', { status: 'Approved' }, true],
+      ['hiring_manager', { status: 'Approved' }, false],
+      ['hr_recruiter', { status: 'Approved', jd_source: 'manual' }, false],
+      ['hr_recruiter', { status: 'Live – Sourcing' }, false],
+    ] as Array<[string, Record<string, unknown>, boolean]>) {
+      auth.persona = persona;
+      serverRole = role(over);
+      const { unmount } = mount();
+      await pageReady();
+      expect(button('Re-render JD files') !== null, `${persona} ${JSON.stringify(over)}`).toBe(shown);
+      unmount();
+    }
   });
 });
 

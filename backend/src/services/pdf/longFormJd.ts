@@ -40,11 +40,13 @@ import {
   WHY_ICON_BG,
   ABOUT_DP_BULLETS,
   LONG_JD_FOOTER_NOTE,
+  APPLICATION_FORM_URL,
   HEADER_TAGLINE,
   FOOTER_CONTACT,
   LOGO_PATH,
   WhyIconKey,
 } from './theme.js';
+import { applyUrlsFor, longJdFooterNote } from './applyUrls.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Units & page layout (mm → pt, matching jd_generator.py's PAGE_MARGIN /
@@ -687,7 +689,7 @@ function why2x2(items: WhyJoinUsItem[]) {
 // Footer note (CTA) — ported from FooterNote.
 // ─────────────────────────────────────────────────────────────────────────
 
-function footerNote(): unknown {
+function footerNote(applyUrl: string): unknown {
   return {
     stack: [
       { canvas: [{ type: 'line', x1: 0, y1: 0, x2: FRAME_W, y2: 0, lineWidth: 0.5, lineColor: C.border }] },
@@ -697,7 +699,7 @@ function footerNote(): unknown {
         // portion was already bold via parseInlineBold's <b> spans; the
         // outer bold:true here extends that to the whole line (spans with
         // no explicit `bold` of their own inherit the parent's).
-        text: parseInlineBold(LONG_JD_FOOTER_NOTE),
+        text: parseInlineBold(applyUrl === APPLICATION_FORM_URL ? LONG_JD_FOOTER_NOTE : longJdFooterNote(applyUrl)),
         font: 'Helvetica', bold: true, fontSize: 11, color: C.muted, lineHeight: 1.3,
         alignment: 'center',
         margin: [0, 18, 0, 0],
@@ -845,7 +847,7 @@ export async function renderLongFormJd(role: Role, content: JdContent): Promise<
       'Role Requirements',
       twoColRequirements('Must Haves', content.mustHaves, content.goodToHaveLabel, content.goodToHaves),
     ),
-    section('Why Join Us', why2x2(content.whyJoinUs), { text: '', margin: [0, 6, 0, 0] }, footerNote()),
+    section('Why Join Us', why2x2(content.whyJoinUs), { text: '', margin: [0, 6, 0, 0] }, footerNote(applyUrlsFor(role.id).longForm)),
   ];
 
   const docDefinition = {

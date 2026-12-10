@@ -217,7 +217,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   // computed over the visible applications only.
   const hiddenRoles = hiddenRoleIdsOf(req);
   const applications = await query(
-    `SELECT a.*, r.title AS role_title, r.ctc_band AS role_ctc_band, r.hiring_manager_name, ag.name AS agency_name
+    `SELECT a.*, r.title AS role_title, r.ctc_band AS role_ctc_band, r.hiring_manager_name, r.screening_profile AS role_screening_profile, ag.name AS agency_name
      FROM applications a
      JOIN roles r ON r.id = a.role_id
      LEFT JOIN agencies ag ON ag.id = a.agency_id

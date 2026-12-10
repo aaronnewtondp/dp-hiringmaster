@@ -16,12 +16,16 @@ import { markPortfolioFailed, prepareMarketingReview, preparePortfolioReview } f
 import { hasReadableText } from './portfolio/text.js';
 import { reviewProfileFor } from './portfolio/profiles.js';
 import { pickAnswerLinks } from './portfolio/answerLinks.js';
+import { screeningProfileFor } from './roleScreening/profiles.js';
+import { runRoleScreening, type ScreeningSummary } from './roleScreening/run.js';
 
 export interface ResumeIqTriggerResult {
   scored: boolean;
   error?: string;
   /** Set for roles with portfolio review enabled: what happened to the queued review. */
   portfolio?: { status: 'pending' | 'no_portfolio' | 'unreviewable' | 'busy' | 'failed'; queued: boolean; links: number };
+  /** Set only for a role with a screening profile (roles.screening_profile): what the role-specific screening did. */
+  roleScreening?: ScreeningSummary;
 }
 
 // Guarded by !app.score_avg by the caller (or here, redundantly, since a
@@ -111,6 +115,16 @@ export async function runResumeIQScoring(applicationId: string): Promise<ResumeI
        aiPriorityBucket]
     );
 
+    // Role-specific screening (roles.screening_profile; today R0023): an answer key + not-hiring list applied ON TOP of the base score just saved.
+    // Awaited (no fire-and-forget on Vercel) and never throws: a failure is recorded on the application and the base score stands. A role without a
+    // profile costs nothing here: the role row is already loaded, so no query and no model call.
+    const screening: { roleScreening?: ScreeningSummary } = {};
+    if (screeningProfileFor(role)) {
+      screening.roleScreening = await runRoleScreening({
+        application: app, role, candidate, resumeText, resumeRead: result.resumeRead,
+      });
+    }
+
     // The 8-dimension score above is final and already saved. For designer
     // roles the portfolio review is a separate, slower job (35-140s) that
     // later adds the 9th dimension — queue it (or settle it right away if the
@@ -122,14 +136,14 @@ export async function runResumeIQScoring(applicationId: string): Promise<ResumeI
           // here would be a false verdict against the candidate — record it as
           // our failure instead, with a Re-run action.
           await markPortfolioFailed(app.id, 'The resume\'s links could not be read. Use Re-run to retry.');
-          return { scored: true, portfolio: { status: 'failed', queued: false, links: 0 } };
+          return { scored: true, portfolio: { status: 'failed', queued: false, links: 0 }, ...screening };
         }
         const links = pickPortfolioLinks(resumeLinks, 3, { candidateName: candidate.full_name });
         const prepared = await preparePortfolioReview({ applicationId: app.id, links, resumeRead: result.resumeRead && hasReadableText(resumeText) });
-        return { scored: true, portfolio: { status: prepared.status, queued: prepared.queued, links: prepared.links.length } };
+        return { scored: true, portfolio: { status: prepared.status, queued: prepared.queued, links: prepared.links.length }, ...screening };
       } catch (err) {
         console.error('[ResumeIQ] Portfolio preparation failed for', app.id, err);
-        return { scored: true };
+        return { scored: true, ...screening };
       }
     }
     // Work-sample review (Head of Marketing): the links come from the screening answer, not the resume. Blank,
@@ -138,13 +152,13 @@ export async function runResumeIQScoring(applicationId: string): Promise<ResumeI
       try {
         const pick = pickAnswerLinks(app.screening_answers, { candidateName: candidate.full_name });
         const prepared = await prepareMarketingReview({ applicationId: app.id, pick });
-        return { scored: true, portfolio: { status: prepared.status, queued: prepared.queued, links: prepared.links.length } };
+        return { scored: true, portfolio: { status: prepared.status, queued: prepared.queued, links: prepared.links.length }, ...screening };
       } catch (err) {
         console.error('[ResumeIQ] Work-sample review preparation failed for', app.id, err);
-        return { scored: true };
+        return { scored: true, ...screening };
       }
     }
-    return { scored: true };
+    return { scored: true, ...screening };
   } catch (err) {
     console.error('[ResumeIQ] Scoring failed for', app.id, err);
     return { scored: false, error: 'Scoring failed — will retry automatically the next time this is retried' };

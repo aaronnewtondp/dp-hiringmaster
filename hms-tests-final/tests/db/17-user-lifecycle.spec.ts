@@ -107,7 +107,8 @@ test.describe('User lifecycle (local Postgres + API)', () => {
            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
           WHERE con.contype = 'f' AND r.relname = 'users' ORDER BY 1, 2`);
       expect(rows.length).toBeGreaterThan(15);                                                   // roles.created_by, activity_log.performed_by, interview_rounds.entered_by, ref_checks.conducted_by ...
-      const notNoAction = rows.filter(r => r.rule !== 'a').map(r => `${r.t}.${r.col}`);
+      // role_access (restricted roles, 2026-12) is an allow-list, not history: its rows go with the user on purpose (ON DELETE CASCADE).
+      const notNoAction = rows.filter(r => r.rule !== 'a' && `${r.t}.${r.col}` !== 'role_access.user_id').map(r => `${r.t}.${r.col}`);
       expect(notNoAction, 'these foreign keys to users would delete or null history when a user is deleted').toEqual([]);
       for (const key of ['roles.created_by', 'activity_log.performed_by', 'interview_rounds.entered_by', 'role_edit_log.changed_by', 'candidate_edit_log.changed_by']) {
         expect(rows.map(r => `${r.t}.${r.col}`), key).toContain(key);
